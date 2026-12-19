@@ -3,6 +3,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "core:time"
 
@@ -516,4 +517,59 @@ registra_a_saida_com_pausa_aberta :: proc(t: ^testing.T) {
     cancelar_edicao(&ponto)
     testing.expect_value(t, ponto.jornada_vista.estado, Estado.Em_Pausa)
     testing.expect_value(t, ponto.jornada_vista.pausas[0].terminada, false)
+}
+
+@(test)
+gera_o_csv_do_mes :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_encerrado(pasta, Data{2026, 12, 12}, Hora{13, 0, 0})  // sábado: dia com registro sempre entra
+    salvar_dia_encerrado(pasta, Data{2026, 12, 15}, Hora{16, 0, 0})  // terça, 7h
+    salvar_dia_encerrado(pasta, Data{2026, 12, 18}, Hora{18, 30, 0}) // sexta, 9h30
+
+    // Quarta 16 ficou sem saída: conta até a última batida (13:00), 4h.
+    sem_saida := Jornada{estado = .Trabalhando, entrada = Hora{8, 0, 0}}
+    defer limpar_jornada(&sem_saida)
+    append(&sem_saida.pausas, Pausa{tipo = .Almoco, inicio = Hora{12, 0, 0}, fim = Hora{13, 0, 0}, terminada = true})
+    salvar_jornada(sem_saida, caminho_do_dia(pasta, Data{2026, 12, 16}))
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    ponto.primeiro_dia = Data{2026, 12, 14}
+
+    dias := dias_do_relatorio(&ponto)
+    defer liberar_dias_do_relatorio(&dias)
+
+    esperado :=
+        BOM_UTF8 + CABECALHO_CSV +
+        "12/12/2026;Sábado;08:00:00;Almoço 12:00:00-13:00:00;13:00:00;04:00:00;00:00:00;04:00:00;+04:00:00;\n" +
+        "14/12/2026;Segunda;;;;00:00:00;08:00:00;00:00:00;-08:00:00;Falta\n" +
+        "15/12/2026;Terça;08:00:00;Almoço 12:00:00-13:00:00;16:00:00;07:00:00;08:00:00;00:00:00;-01:00:00;\n" +
+        "16/12/2026;Quarta;08:00:00;Almoço 12:00:00-13:00:00;;04:00:00;08:00:00;00:00:00;-04:00:00;Sem saída\n" +
+        "17/12/2026;Quinta;;;;00:00:00;08:00:00;00:00:00;-08:00:00;Falta\n" +
+        "18/12/2026;Sexta;08:00:00;Almoço 12:00:00-13:00:00;18:30:00;09:30:00;08:00:00;01:30:00;+01:30:00;\n" +
+        "Total;;;;;24:30:00;40:00:00;05:30:00;-15:30:00;\n"
+
+    testing.expect_value(t, gerar_csv(dias[:]), esperado)
+}
+
+@(test)
+salva_o_relatorio_na_pasta_escolhida :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_encerrado(pasta, Data{2026, 12, 18}, Hora{17, 0, 0})
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+
+    caminho, ok := salvar_relatorio(&ponto, pasta)
+    testing.expect(t, ok)
+    testing.expect_value(t, caminho, fmt.tprintf("%s/ponto-2026-12.csv", pasta))
+
+    conteudo, erro := os.read_entire_file(caminho, context.temp_allocator)
+    testing.expect_value(t, erro, nil)
+    testing.expect(t, strings.has_prefix(string(conteudo), BOM_UTF8 + "Data;Dia;"))
+    testing.expect(t, strings.contains(string(conteudo), "18/12/2026;Sexta;08:00:00"))
 }
