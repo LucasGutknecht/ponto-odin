@@ -34,6 +34,20 @@ FERIADOS_FIXOS :: [?]Dia_Do_Ano{
     {1, 1}, {4, 21}, {5, 1}, {9, 7}, {10, 12}, {11, 2}, {11, 15}, {11, 20}, {12, 25},
 }
 
+// O almoço que passa disso vira lembrete e fica em vermelho na tela.
+LIMITE_ALMOCO :: 1 * SEGUNDOS_POR_HORA
+
+// Se o osascript emperrar, a tela não pode ficar travada esperando por ele.
+ESPERA_DO_LEMBRETE :: 2 * time.Second
+SOM_DO_LEMBRETE :: "Glass"
+
+// Os textos vão dentro de um script AppleScript entre aspas; por isso não
+// podem ter aspas.
+TEXTOS_DOS_LEMBRETES :: [Lembrete]string{
+    .Almoco_Longo     = "O almoço já passou de 1 hora.",
+    .Jornada_Completa = "Você completou as horas do dia.",
+}
+
 EXTENSAO_ARQUIVO :: ".json"
 TAMANHO_NOME_ARQUIVO :: len("AAAA-MM-DD") + len(EXTENSAO_ARQUIVO)
 
@@ -128,6 +142,11 @@ Dia_Do_Ano :: struct {
     mes, dia: int
 }
 
+Lembrete :: enum {
+    Almoco_Longo,
+    Jornada_Completa,
+}
+
 Tipo_Pausa :: enum {
     Almoco,
     Parada,
@@ -185,6 +204,10 @@ Ponto :: struct {
     // Texto que o botão do relatório mostra por alguns segundos depois do clique.
     aviso_do_relatorio: cstring,
     aviso_ate: f64,
+
+    // Os lembretes de hoje que estão valendo. Um lembrete só avisa quando
+    // entra aqui, e não a cada quadro.
+    lembretes_ativos: bit_set[Lembrete],
 }
 
 // Uma fonte por tamanho usado, para o texto sair nítido, sem escala. Ficam
@@ -1006,6 +1029,89 @@ cor_da_linha :: proc(visao: Visao_Jornada, primeira_marca, ultima_marca: int) ->
     return rl.BLACK
 }
 
+almoco_passou_do_limite :: proc(jornada: Jornada, agora: Hora) -> bool {
+
+    if jornada.estado != .Em_Pausa || len(jornada.pausas) == 0 {
+        return false
+    }
+
+    pausa: Pausa
+    pausa = jornada.pausas[len(jornada.pausas) - 1]
+
+    if pausa.tipo != .Almoco {
+        return false
+    }
+
+    return em_segundos(agora) - em_segundos(pausa.inicio) >= LIMITE_ALMOCO
+}
+
+// Continua valendo nas pausas depois de completar as horas, para não avisar de
+// novo a cada volta do café.
+completou_as_horas :: proc(jornada: Jornada, agora: Hora, carga: int) -> bool {
+
+    if jornada.estado == .Encerrada || carga == 0 {
+        return false
+    }
+
+    return segundos_trabalhados(jornada, agora) >= carga
+}
+
+lembretes_de_agora :: proc(jornada: Jornada, agora: Hora, carga: int) -> bit_set[Lembrete] {
+
+    lembretes: bit_set[Lembrete]
+
+    if almoco_passou_do_limite(jornada, agora) {
+        lembretes += {.Almoco_Longo}
+    }
+
+    if completou_as_horas(jornada, agora, carga) {
+        lembretes += {.Jornada_Completa}
+    }
+
+    return lembretes
+}
+
+// Notificação do macOS, que aparece mesmo com a janela atrás de outras.
+mostrar_notificacao :: proc(texto: string) {
+
+    when ODIN_OS != .Darwin {
+        fmt.println("Lembrete:", texto)
+        return
+    }
+
+    script: string
+    script = fmt.tprintf(`display notification "%s" with title "%s" sound name "%s"`, texto, TITLE, SOM_DO_LEMBRETE)
+
+    processo, erro := os.process_start({command = []string{"osascript", "-e", script}})
+    if erro != nil {
+        fmt.eprintln("Erro ao mostrar o lembrete -", erro)
+        return
+    }
+
+    _, erro = os.process_wait(processo, ESPERA_DO_LEMBRETE)
+    if erro == nil {
+        return
+    }
+
+    fmt.eprintln("O lembrete nao respondeu e foi cancelado -", erro)
+    _ = os.process_kill(processo)
+    _, _ = os.process_wait(processo)
+}
+
+atualizar_lembretes :: proc(ponto: ^Ponto) {
+
+    ativos: bit_set[Lembrete]
+    ativos = lembretes_de_agora(ponto.jornada_hoje, get_hora_atual(), carga_do_dia(ponto.hoje))
+
+    textos := TEXTOS_DOS_LEMBRETES
+
+    for lembrete in ativos - ponto.lembretes_ativos {
+        mostrar_notificacao(textos[lembrete])
+    }
+
+    ponto.lembretes_ativos = ativos
+}
+
 linhas_que_cabem :: proc(y: i32) -> int {
     return int(LIMITE_DO_TEXTO - y - TAMANHO_FONTE) / ESPACO_LINHA + 1
 }
@@ -1100,10 +1206,18 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
         ultima_marca: int
         ultima_marca = marca + marcas_da_pausa(pausa) - 1
 
+        cor: rl.Color
+        cor = cor_da_linha(visao, marca, ultima_marca)
+
+        // A pausa aberta é sempre a última, a que almoco_passou_do_limite olha.
+        if cor == rl.BLACK && !pausa.terminada && almoco_passou_do_limite(jornada, visao.agora) {
+            cor = rl.RED
+        }
+
         escrever_linha(fmt.ctprintf("%s: %s - %s",
                                     nomes_das_pausas[pausa.tipo],
                                     hora_texto(pausa.inicio),
-                                    fim), &y, cor_da_linha(visao, marca, ultima_marca))
+                                    fim), &y, cor)
 
         marca = ultima_marca + 1
     }
@@ -1533,6 +1647,8 @@ main :: proc() {
         if data_atual != ponto.hoje && !ponto.edicao.ativa {
             virar_o_dia(&ponto, data_atual)
         }
+
+        atualizar_lembretes(&ponto)
 
         rl.BeginDrawing()
         rl.ClearBackground(COR_FUNDO)

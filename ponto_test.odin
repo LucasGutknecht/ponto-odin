@@ -573,3 +573,51 @@ salva_o_relatorio_na_pasta_escolhida :: proc(t: ^testing.T) {
     testing.expect(t, strings.has_prefix(string(conteudo), BOM_UTF8 + "Data;Dia;"))
     testing.expect(t, strings.contains(string(conteudo), "18/12/2026;Sexta;08:00:00"))
 }
+
+@(test)
+lembra_do_almoco_longo :: proc(t: ^testing.T) {
+
+    jornada := Jornada{estado = .Em_Pausa, entrada = Hora{8, 0, 0}}
+    defer limpar_jornada(&jornada)
+    append(&jornada.pausas, Pausa{tipo = .Almoco, inicio = Hora{12, 0, 0}})
+
+    oito_horas :: 8 * SEGUNDOS_POR_HORA
+
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{12, 59, 59}, oito_horas), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{13, 0, 0}, oito_horas), bit_set[Lembrete]{.Almoco_Longo})
+
+    // Parada longa não é almoço.
+    jornada.pausas[0].tipo = .Parada
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{14, 0, 0}, oito_horas), bit_set[Lembrete]{})
+
+    // Almoço que já acabou também não lembra mais.
+    jornada.pausas[0] = Pausa{tipo = .Almoco, inicio = Hora{12, 0, 0}, fim = Hora{13, 30, 0}, terminada = true}
+    jornada.estado = .Trabalhando
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{14, 0, 0}, oito_horas), bit_set[Lembrete]{})
+}
+
+@(test)
+lembra_quando_completa_as_horas :: proc(t: ^testing.T) {
+
+    jornada := Jornada{estado = .Trabalhando, entrada = Hora{8, 0, 0}}
+    defer limpar_jornada(&jornada)
+
+    oito_horas :: 8 * SEGUNDOS_POR_HORA
+
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{15, 59, 59}, oito_horas), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 0, 0}, oito_horas), bit_set[Lembrete]{.Jornada_Completa})
+
+    // Na folga não há horas a completar.
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 0, 0}, 0), bit_set[Lembrete]{})
+
+    // Uma parada depois das 8h não tira o lembrete, senão ele avisaria de novo
+    // na volta.
+    append(&jornada.pausas, Pausa{tipo = .Parada, inicio = Hora{16, 30, 0}})
+    jornada.estado = .Em_Pausa
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 40, 0}, oito_horas), bit_set[Lembrete]{.Jornada_Completa})
+
+    jornada.pausas[0] = Pausa{tipo = .Parada, inicio = Hora{16, 30, 0}, fim = Hora{16, 40, 0}, terminada = true}
+    jornada.estado = .Encerrada
+    jornada.saida = Hora{17, 0, 0}
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{17, 0, 0}, oito_horas), bit_set[Lembrete]{})
+}
