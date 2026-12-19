@@ -408,6 +408,31 @@ mudar_mes :: proc(ponto: ^Ponto, quantidade: int) {
     somar_horas_do_mes(calendario, ponto.pasta, ponto.hoje)
 }
 
+// O dia anterior já está no arquivo, porque cada batida e cada edição salvam.
+// Se ficou aberto, continua aberto no histórico: a saída não é inventada, o
+// usuário registra a hora certa com "Registrar saida". Um dia que acabou de
+// começar ainda não tem arquivo, então a jornada nova começa vazia.
+virar_o_dia :: proc(ponto: ^Ponto, novo_dia: Data) {
+
+    ontem: Data
+    ontem = ponto.hoje
+
+    ponto.hoje = novo_dia
+    limpar_jornada(&ponto.jornada_hoje)
+
+    if ponto.dia_visto == ontem {
+        ponto.dia_visto = novo_dia
+    }
+
+    if ponto.calendario.ano == ontem.ano && ponto.calendario.mes == ontem.mes {
+        ponto.calendario.ano = novo_dia.ano
+        ponto.calendario.mes = novo_dia.mes
+    }
+
+    marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
+    somar_horas_do_mes(&ponto.calendario, ponto.pasta, ponto.hoje)
+}
+
 abrir_dia :: proc(ponto: ^Ponto, dia: int) {
 
     ponto.dia_visto = Data{ponto.calendario.ano, ponto.calendario.mes, dia}
@@ -1032,6 +1057,15 @@ main :: proc() {
     defer encerrar_ponto(&ponto)
 
     for !rl.WindowShouldClose() {
+        data_atual: Data
+        data_atual = get_data_atual()
+
+        // No meio de uma edição, a virada espera o OK ou o Cancelar para não
+        // salvar a edição de ontem no arquivo de hoje.
+        if data_atual != ponto.hoje && !ponto.edicao.ativa {
+            virar_o_dia(&ponto, data_atual)
+        }
+
         rl.BeginDrawing()
         rl.ClearBackground(COR_FUNDO)
 

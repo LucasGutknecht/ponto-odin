@@ -353,6 +353,76 @@ registra_a_saida_esquecida :: proc(t: ^testing.T) {
 }
 
 @(test)
+vira_o_dia_sem_inventar_a_saida :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    defer liberar_ponto_de_teste(&ponto)
+
+    // Esqueceu o app aberto trabalhando: o arquivo de hoje já está salvo.
+    ponto.jornada_hoje = Jornada{estado = .Trabalhando, entrada = Hora{8, 0, 0}}
+    append(&ponto.jornada_hoje.pausas, Pausa{tipo = .Almoco, inicio = Hora{12, 0, 0}, fim = Hora{13, 0, 0}, terminada = true})
+    salvar_jornada(ponto.jornada_hoje, caminho_do_dia(pasta, HOJE_DE_TESTE))
+
+    amanha := Data{2026, 12, 20}
+    virar_o_dia(&ponto, amanha)
+
+    testing.expect_value(t, ponto.hoje, amanha)
+    testing.expect_value(t, ponto.dia_visto, amanha)
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Nao_Iniciada)
+    testing.expect_value(t, len(ponto.jornada_hoje.pausas), 0)
+
+    ontem: Jornada
+    defer limpar_jornada(&ontem)
+
+    testing.expect(t, carregar_jornada(caminho_do_dia(pasta, HOJE_DE_TESTE), &ontem))
+    testing.expect_value(t, ontem.estado, Estado.Trabalhando)
+
+    // Ontem passa a contar no mês até a última batida (13:00): 4h.
+    testing.expect_value(t, ponto.calendario.dias_com_registro[19], true)
+    testing.expect_value(t, ponto.calendario.trabalhadas_dias_anteriores, 4 * SEGUNDOS_POR_HORA)
+}
+
+@(test)
+vira_o_mes_e_o_ano :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    ponto := ponto_de_teste(pasta, Data{2026, 12, 31})
+    defer liberar_ponto_de_teste(&ponto)
+
+    ponto.hoje = Data{2026, 12, 31}
+    virar_o_dia(&ponto, Data{2027, 1, 1})
+
+    testing.expect_value(t, ponto.calendario.ano, 2027)
+    testing.expect_value(t, ponto.calendario.mes, 1)
+    testing.expect_value(t, ponto.dia_visto, Data{2027, 1, 1})
+}
+
+@(test)
+virar_o_dia_mantem_o_dia_passado_aberto :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    dia_passado := Data{2026, 12, 15}
+    ponto := ponto_de_teste(pasta, dia_passado)
+    defer liberar_ponto_de_teste(&ponto)
+
+    ponto.jornada_vista = jornada_de_exemplo()
+    ponto.calendario = Calendario{ano = 2026, mes = 11}
+
+    virar_o_dia(&ponto, Data{2026, 12, 20})
+
+    testing.expect_value(t, ponto.dia_visto, dia_passado)
+    testing.expect_value(t, ponto.jornada_vista.saida, Hora{17, 0, 0})
+    testing.expect_value(t, ponto.calendario.mes, 11)
+}
+
+@(test)
 registra_a_saida_com_pausa_aberta :: proc(t: ^testing.T) {
 
     pasta := criar_pasta_de_teste(t)
