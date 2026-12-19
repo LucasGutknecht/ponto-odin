@@ -1,0 +1,1056 @@
+package main
+
+import "core:c/libc"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:time"
+import "core:time/datetime"
+import rl "vendor:raylib"
+
+WIDTH :: 760
+HEIGHT :: 440
+TITLE :: "Ponto"
+NOME_PASTA :: "Ponto"
+
+SEGUNDOS_POR_MINUTO :: 60
+SEGUNDOS_POR_HORA :: 60 * SEGUNDOS_POR_MINUTO
+CARGA_HORARIA :: 8 * SEGUNDOS_POR_HORA
+
+FPS :: 60
+COR_FUNDO :: rl.Color{241, 241, 241, 204}
+TAMANHO_FONTE :: 28
+MARGEM :: 20
+ESPACO_LINHA :: 36
+
+TAMANHO_FONTE_BOTAO :: 20
+LARGURA_BOTAO :: 220
+ALTURA_BOTAO :: 44
+ESPACO_BOTAO :: 20
+PRIMEIRO_BOTAO :: rl.Rectangle{MARGEM, HEIGHT - MARGEM - ALTURA_BOTAO, LARGURA_BOTAO, ALTURA_BOTAO}
+LIMITE_DO_TEXTO :: HEIGHT - MARGEM - ALTURA_BOTAO - MARGEM
+BOTAO_EDITAR :: rl.Rectangle{CALENDARIO_X - MARGEM - LARGURA_BOTAO_EDITAR, MARGEM, LARGURA_BOTAO_EDITAR, 32}
+LARGURA_BOTAO_EDITAR :: 100
+
+LINHA_DOS_BOTOES :: HEIGHT - MARGEM - ALTURA_BOTAO
+ESPACO_PEQUENO :: 10
+LARGURA_SETA :: 44
+LARGURA_SPINNER :: 120
+LARGURA_BOTAO_EDICAO :: 130
+BOTAO_ANTERIOR :: rl.Rectangle{MARGEM, LINHA_DOS_BOTOES, LARGURA_SETA, ALTURA_BOTAO}
+BOTAO_PROXIMO :: rl.Rectangle{BOTAO_ANTERIOR.x + LARGURA_SETA + ESPACO_PEQUENO, LINHA_DOS_BOTOES, LARGURA_SETA, ALTURA_BOTAO}
+SPINNER_HORA :: rl.Rectangle{BOTAO_PROXIMO.x + LARGURA_SETA + ESPACO_BOTAO, LINHA_DOS_BOTOES, LARGURA_SPINNER, ALTURA_BOTAO}
+SPINNER_MINUTO :: rl.Rectangle{SPINNER_HORA.x + LARGURA_SPINNER + ESPACO_PEQUENO, LINHA_DOS_BOTOES, LARGURA_SPINNER, ALTURA_BOTAO}
+BOTAO_OK :: rl.Rectangle{SPINNER_MINUTO.x + LARGURA_SPINNER + ESPACO_BOTAO, LINHA_DOS_BOTOES, LARGURA_BOTAO_EDICAO, ALTURA_BOTAO}
+BOTAO_CANCELAR :: rl.Rectangle{BOTAO_OK.x + LARGURA_BOTAO_EDICAO + ESPACO_PEQUENO, LINHA_DOS_BOTOES, LARGURA_BOTAO_EDICAO, ALTURA_BOTAO}
+
+SEM_DESTAQUE :: -1
+ULTIMO_HORARIO_DO_DIA :: Hora{23, 59, 59}
+
+CELULA :: 34
+DIAS_DA_SEMANA :: 7
+CALENDARIO_X :: WIDTH - MARGEM - DIAS_DA_SEMANA * CELULA
+TAMANHO_FONTE_CALENDARIO :: 20
+RESUMO_DO_MES_Y :: MARGEM + 8 * CELULA + 8
+ESPACO_LINHA_CALENDARIO :: 26
+LETRAS_DA_SEMANA :: [DIAS_DA_SEMANA]cstring{"D", "S", "T", "Q", "Q", "S", "S"}
+NOMES_DOS_MESES :: [12]string{
+    "Janeiro", "Fevereiro", "Marco", "Abril", "Maio", "Junho",
+    "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
+}
+
+Hora :: struct {
+    hora, minuto, segundo: int
+}
+
+Data :: struct {
+    ano, mes, dia: int
+}
+
+Tipo_Pausa :: enum {
+    Almoco,
+    Parada,
+}
+
+Pausa :: struct {
+    tipo: Tipo_Pausa,
+    inicio, fim: Hora,
+    terminada: bool,
+}
+
+Estado :: enum {
+    Nao_Iniciada,
+    Trabalhando,
+    Em_Pausa,
+    Encerrada,
+}
+
+Jornada :: struct {
+    estado: Estado,
+    entrada, saida: Hora,
+    pausas: [dynamic]Pausa,
+}
+
+Calendario :: struct {
+    ano, mes: int,
+    dias_com_registro: [32]bool,
+
+    // Só os dias anteriores a hoje: as horas de hoje mudam a cada segundo e
+    // são somadas na hora de desenhar.
+    trabalhadas_dias_anteriores: int,
+    extras_dias_anteriores: int,
+    saldo_dias_anteriores: int,
+}
+
+Edicao :: struct {
+    ativa: bool,
+    indice: int,
+
+    // Como a jornada estava antes de editar, para o Cancelar voltar a ela.
+    copia: Jornada,
+}
+
+Ponto :: struct {
+    pasta: string,
+    hoje, dia_visto: Data,
+    jornada_hoje, jornada_vista: Jornada,
+    calendario: Calendario,
+    edicao: Edicao,
+}
+
+Visao_Jornada :: struct {
+    titulo: cstring,
+    agora: Hora,
+    marca_destacada: int,
+    cor_destaque: rl.Color,
+}
+
+get_tempo_local :: proc() -> ^libc.tm {
+
+    agora: libc.time_t
+    agora = libc.time(nil)
+
+    return libc.localtime(&agora)
+}
+
+get_hora_atual :: proc() -> Hora {
+
+    local: ^libc.tm
+    local = get_tempo_local()
+
+    return Hora{int(local.tm_hour), int(local.tm_min), int(local.tm_sec)}
+}
+
+get_data_atual :: proc() -> Data {
+
+    local: ^libc.tm
+    local = get_tempo_local()
+
+    // O tm conta os anos a partir de 1900 e os meses a partir de 0.
+    return Data{int(local.tm_year) + 1900, int(local.tm_mon) + 1, int(local.tm_mday)}
+}
+
+hora_texto :: proc(h: Hora) -> string {
+    return fmt.tprintf("%02d:%02d:%02d",
+                       h.hora,
+                       h.minuto,
+                       h.segundo)
+}
+
+em_segundos :: proc(h: Hora) -> int {
+    return h.hora * SEGUNDOS_POR_HORA + h.minuto * SEGUNDOS_POR_MINUTO + h.segundo
+}
+
+hora_de_segundos :: proc(segundos: int) -> Hora {
+    return Hora{segundos / SEGUNDOS_POR_HORA,
+                segundos % SEGUNDOS_POR_HORA / SEGUNDOS_POR_MINUTO,
+                segundos % SEGUNDOS_POR_MINUTO}
+}
+
+// Intervalos ainda abertos (jornada ou pausa sem fim) contam até `agora`.
+segundos_trabalhados :: proc(jornada: Jornada, agora: Hora) -> int {
+
+    if jornada.estado == .Nao_Iniciada {
+        return 0
+    }
+
+    fim: Hora
+    fim = agora
+
+    if jornada.estado == .Encerrada {
+        fim = jornada.saida
+    }
+
+    total: int
+    total = em_segundos(fim) - em_segundos(jornada.entrada)
+
+    for pausa in jornada.pausas {
+        fim_pausa: Hora
+        fim_pausa = agora
+
+        if pausa.terminada {
+            fim_pausa = pausa.fim
+        }
+
+        total -= em_segundos(fim_pausa) - em_segundos(pausa.inicio)
+    }
+
+    return total
+}
+
+// Num dia passado que não foi encerrado não existe "agora"; o tempo conta até
+// a última batida registrada.
+ultima_marcacao :: proc(jornada: Jornada) -> Hora {
+
+    if jornada.estado == .Encerrada {
+        return jornada.saida
+    }
+
+    if len(jornada.pausas) == 0 {
+        return jornada.entrada
+    }
+
+    ultima: Pausa
+    ultima = jornada.pausas[len(jornada.pausas) - 1]
+
+    if ultima.terminada {
+        return ultima.fim
+    }
+
+    return ultima.inicio
+}
+
+data_texto :: proc(d: Data) -> string {
+    return fmt.tprintf("%02d/%02d/%04d",
+                       d.dia,
+                       d.mes,
+                       d.ano)
+}
+
+caminho_do_dia :: proc(pasta: string, d: Data) -> string {
+    return fmt.tprintf("%s/%04d-%02d-%02d.json",
+                       pasta,
+                       d.ano,
+                       d.mes,
+                       d.dia)
+}
+
+dias_no_mes :: proc(ano, mes: int) -> int {
+
+    ultimo, erro := datetime.last_day_of_month(ano, i8(mes))
+    fmt.assertf(erro == nil, "mes invalido: %d/%d", mes, ano)
+
+    return int(ultimo)
+}
+
+iniciar_jornada :: proc(jornada: ^Jornada) {
+    jornada.entrada = get_hora_atual()
+    jornada.estado = .Trabalhando
+}
+
+iniciar_pausa :: proc(jornada: ^Jornada, tipo: Tipo_Pausa) {
+
+    pausa: Pausa
+    pausa = Pausa{tipo = tipo, inicio = get_hora_atual()}
+
+    append(&jornada.pausas, pausa)
+    jornada.estado = .Em_Pausa
+}
+
+terminar_pausa :: proc(jornada: ^Jornada) {
+
+    pausa: ^Pausa
+    pausa = &jornada.pausas[len(jornada.pausas) - 1]
+
+    pausa.fim = get_hora_atual()
+    pausa.terminada = true
+    jornada.estado = .Trabalhando
+}
+
+encerrar_jornada :: proc(jornada: ^Jornada) {
+    jornada.saida = get_hora_atual()
+    jornada.estado = .Encerrada
+}
+
+// Desfaz um encerramento feito por engano: a saída é apagada, então o tempo
+// desde ela volta a contar como trabalhado.
+reabrir_jornada :: proc(jornada: ^Jornada) {
+    jornada.saida = {}
+    jornada.estado = .Trabalhando
+}
+
+limpar_jornada :: proc(jornada: ^Jornada) {
+    delete(jornada.pausas)
+    jornada^ = {}
+}
+
+// Grava num arquivo temporário e só depois troca pelo definitivo, para que uma
+// queda no meio da gravação não corrompa o dia já salvo.
+salvar_jornada :: proc(jornada: Jornada, caminho: string) {
+
+    dados, erro_json := json.marshal(jornada,
+                                     {pretty = true, use_enum_names = true},
+                                     context.temp_allocator)
+    if erro_json != nil {
+        fmt.eprintln("Erro ao gerar o JSON da jornada:", erro_json)
+        return
+    }
+
+    temporario: string
+    temporario = fmt.tprintf("%s.tmp", caminho)
+
+    erro := os.write_entire_file(temporario, dados)
+    if erro != nil {
+        fmt.eprintln("Erro ao gravar", temporario, "-", erro)
+        return
+    }
+
+    erro = os.rename(temporario, caminho)
+    if erro != nil {
+        fmt.eprintln("Erro ao renomear", temporario, "para", caminho, "-", erro)
+    }
+}
+
+carregar_jornada :: proc(caminho: string, jornada: ^Jornada) -> bool {
+
+    dados, erro := os.read_entire_file(caminho, context.temp_allocator)
+    if erro != nil {
+        fmt.eprintln("Erro ao ler", caminho, "-", erro)
+        return false
+    }
+
+    erro_json := json.unmarshal(dados, jornada)
+    if erro_json != nil {
+        fmt.eprintln("Erro ao ler o JSON de", caminho, "-", erro_json)
+        return false
+    }
+
+    return true
+}
+
+marcar_dias_com_registro :: proc(calendario: ^Calendario, pasta: string) {
+
+    calendario.dias_com_registro = {}
+
+    for dia in 1..=dias_no_mes(calendario.ano, calendario.mes) {
+        caminho: string
+        caminho = caminho_do_dia(pasta, Data{calendario.ano, calendario.mes, dia})
+
+        calendario.dias_com_registro[dia] = os.exists(caminho)
+    }
+}
+
+horas_extras :: proc(trabalhados: int) -> int {
+    return max(0, trabalhados - CARGA_HORARIA)
+}
+
+// Enquanto o dia não acaba, o que falta ainda não é débito; só o extra já
+// feito entra no banco.
+saldo_de_hoje :: proc(jornada: Jornada, agora: Hora) -> int {
+
+    trabalhados: int
+    trabalhados = segundos_trabalhados(jornada, agora)
+
+    if jornada.estado == .Encerrada {
+        return trabalhados - CARGA_HORARIA
+    }
+
+    return horas_extras(trabalhados)
+}
+
+somar_horas_do_mes :: proc(calendario: ^Calendario, pasta: string, hoje: Data) {
+
+    calendario.trabalhadas_dias_anteriores = 0
+    calendario.extras_dias_anteriores = 0
+    calendario.saldo_dias_anteriores = 0
+
+    for dia in 1..=dias_no_mes(calendario.ano, calendario.mes) {
+        data: Data
+        data = Data{calendario.ano, calendario.mes, dia}
+
+        if !calendario.dias_com_registro[dia] || data == hoje {
+            continue
+        }
+
+        jornada: Jornada
+        if !carregar_jornada(caminho_do_dia(pasta, data), &jornada) {
+            continue
+        }
+
+        trabalhados: int
+        trabalhados = segundos_trabalhados(jornada, ultima_marcacao(jornada))
+
+        calendario.trabalhadas_dias_anteriores += trabalhados
+        calendario.extras_dias_anteriores += horas_extras(trabalhados)
+        calendario.saldo_dias_anteriores += trabalhados - CARGA_HORARIA
+        limpar_jornada(&jornada)
+    }
+}
+
+mudar_mes :: proc(ponto: ^Ponto, quantidade: int) {
+
+    calendario: ^Calendario
+    calendario = &ponto.calendario
+
+    calendario.mes += quantidade
+
+    if calendario.mes < 1 {
+        calendario.mes = 12
+        calendario.ano -= 1
+    }
+
+    if calendario.mes > 12 {
+        calendario.mes = 1
+        calendario.ano += 1
+    }
+
+    marcar_dias_com_registro(calendario, ponto.pasta)
+    somar_horas_do_mes(calendario, ponto.pasta, ponto.hoje)
+}
+
+abrir_dia :: proc(ponto: ^Ponto, dia: int) {
+
+    ponto.dia_visto = Data{ponto.calendario.ano, ponto.calendario.mes, dia}
+
+    if ponto.dia_visto == ponto.hoje {
+        return
+    }
+
+    limpar_jornada(&ponto.jornada_vista)
+
+    if !carregar_jornada(caminho_do_dia(ponto.pasta, ponto.dia_visto), &ponto.jornada_vista) {
+        ponto.dia_visto = ponto.hoje
+    }
+}
+
+jornada_em_tela :: proc(ponto: ^Ponto) -> ^Jornada {
+
+    if ponto.dia_visto == ponto.hoje {
+        return &ponto.jornada_hoje
+    }
+
+    return &ponto.jornada_vista
+}
+
+// Hoje um horário não pode passar de agora; num dia passado, só do fim do dia.
+limite_do_dia :: proc(ponto: ^Ponto) -> Hora {
+
+    if ponto.dia_visto == ponto.hoje {
+        return get_hora_atual()
+    }
+
+    return ULTIMO_HORARIO_DO_DIA
+}
+
+marcas_da_pausa :: proc(pausa: Pausa) -> int {
+
+    if pausa.terminada {
+        return 2
+    }
+
+    return 1
+}
+
+// Todos os horários batidos, na ordem em que aconteceram.
+marcacoes :: proc(jornada: ^Jornada) -> [dynamic]^Hora {
+
+    lista: [dynamic]^Hora
+    lista = make([dynamic]^Hora, context.temp_allocator)
+
+    if jornada.estado == .Nao_Iniciada {
+        return lista
+    }
+
+    append(&lista, &jornada.entrada)
+
+    for &pausa in jornada.pausas {
+        append(&lista, &pausa.inicio)
+
+        if pausa.terminada {
+            append(&lista, &pausa.fim)
+        }
+    }
+
+    if jornada.estado == .Encerrada {
+        append(&lista, &jornada.saida)
+    }
+
+    return lista
+}
+
+horarios_em_ordem :: proc(jornada: ^Jornada, limite: Hora) -> bool {
+
+    anterior: int
+    anterior = 0
+
+    for marca in marcacoes(jornada) {
+        if em_segundos(marca^) < anterior {
+            return false
+        }
+
+        anterior = em_segundos(marca^)
+    }
+
+    return anterior <= em_segundos(limite)
+}
+
+iniciar_edicao :: proc(ponto: ^Ponto) {
+
+    jornada: ^Jornada
+    jornada = jornada_em_tela(ponto)
+
+    // Copiar o struct dividiria o mesmo array de pausas com a jornada; sem um
+    // array próprio, o Cancelar não teria o que restaurar.
+    copia: Jornada
+    copia = jornada^
+    copia.pausas = nil
+    append(&copia.pausas, ..jornada.pausas[:])
+
+    ponto.edicao = Edicao{ativa = true, indice = len(marcacoes(jornada)) - 1, copia = copia}
+}
+
+confirmar_edicao :: proc(ponto: ^Ponto) {
+
+    salvar_jornada(jornada_em_tela(ponto)^, caminho_do_dia(ponto.pasta, ponto.dia_visto))
+
+    limpar_jornada(&ponto.edicao.copia)
+    ponto.edicao = {}
+
+    marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
+    somar_horas_do_mes(&ponto.calendario, ponto.pasta, ponto.hoje)
+}
+
+cancelar_edicao :: proc(ponto: ^Ponto) {
+
+    jornada: ^Jornada
+    jornada = jornada_em_tela(ponto)
+
+    limpar_jornada(jornada)
+    jornada^ = ponto.edicao.copia
+    ponto.edicao = {}
+}
+
+ajustar_marca :: proc(marca: ^Hora) {
+
+    hora: i32
+    hora = i32(marca.hora)
+
+    minuto: i32
+    minuto = i32(marca.minuto)
+
+    rl.GuiSpinner(SPINNER_HORA, nil, &hora, 0, 23, false)
+    rl.GuiSpinner(SPINNER_MINUTO, nil, &minuto, 0, 59, false)
+
+    // Um horário ajustado à mão não tem segundos.
+    if int(hora) != marca.hora || int(minuto) != marca.minuto {
+        marca^ = Hora{int(hora), int(minuto), 0}
+    }
+}
+
+desenhar_edicao :: proc(ponto: ^Ponto) {
+
+    jornada: ^Jornada
+    jornada = jornada_em_tela(ponto)
+
+    marcas: [dynamic]^Hora
+    marcas = marcacoes(jornada)
+
+    edicao: ^Edicao
+    edicao = &ponto.edicao
+
+    if rl.GuiButton(BOTAO_ANTERIOR, "<") && edicao.indice > 0 {
+        edicao.indice -= 1
+    }
+
+    if rl.GuiButton(BOTAO_PROXIMO, ">") && edicao.indice < len(marcas) - 1 {
+        edicao.indice += 1
+    }
+
+    ajustar_marca(marcas[edicao.indice])
+
+    if !horarios_em_ordem(jornada, limite_do_dia(ponto)) {
+        rl.GuiDisable()
+    }
+
+    if rl.GuiButton(BOTAO_OK, "OK") {
+        confirmar_edicao(ponto)
+    }
+
+    rl.GuiEnable()
+
+    if rl.GuiButton(BOTAO_CANCELAR, "Cancelar") {
+        cancelar_edicao(ponto)
+    }
+}
+
+esta_destacada :: proc(visao: Visao_Jornada, primeira_marca, ultima_marca: int) -> bool {
+    return visao.marca_destacada >= primeira_marca && visao.marca_destacada <= ultima_marca
+}
+
+cor_da_linha :: proc(visao: Visao_Jornada, primeira_marca, ultima_marca: int) -> rl.Color {
+
+    if esta_destacada(visao, primeira_marca, ultima_marca) {
+        return visao.cor_destaque
+    }
+
+    return rl.BLACK
+}
+
+linhas_que_cabem :: proc(y: i32) -> int {
+    return int(LIMITE_DO_TEXTO - y - TAMANHO_FONTE) / ESPACO_LINHA + 1
+}
+
+escrever_linha :: proc(texto: cstring, y: ^i32, cor := rl.BLACK) {
+    rl.DrawText(texto, MARGEM, y^, TAMANHO_FONTE, cor)
+    y^ += ESPACO_LINHA
+}
+
+// A fonte padrão do raylib só tem caracteres ASCII; por isso os textos da
+// tela não levam acento ("Almoco", "Saida").
+desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
+
+    y: i32
+    y = MARGEM
+
+    escrever_linha(visao.titulo, &y)
+
+    if jornada.estado == .Nao_Iniciada {
+        escrever_linha("Jornada nao iniciada", &y)
+        return
+    }
+
+    trabalhados: int
+    trabalhados = segundos_trabalhados(jornada, visao.agora)
+
+    escrever_linha(fmt.ctprintf("Trabalhadas: %s", hora_texto(hora_de_segundos(trabalhados))), &y)
+
+    if trabalhados < CARGA_HORARIA {
+        escrever_linha(fmt.ctprintf("Faltam: -%s", hora_texto(hora_de_segundos(CARGA_HORARIA - trabalhados))),
+                       &y,
+                       rl.RED)
+    }
+
+    // DARKGREEN porque o GREEN do raylib quase some no fundo claro.
+    if trabalhados > CARGA_HORARIA {
+        escrever_linha(fmt.ctprintf("Extras: +%s", hora_texto(hora_de_segundos(trabalhados - CARGA_HORARIA))),
+                       &y,
+                       rl.DARKGREEN)
+    }
+
+    escrever_linha(fmt.ctprintf("Entrada: %s", hora_texto(jornada.entrada)), &y, cor_da_linha(visao, 0, 0))
+
+    linhas_livres: int
+    linhas_livres = linhas_que_cabem(y)
+
+    if jornada.estado == .Encerrada {
+        linhas_livres -= 1
+    }
+
+    // Quando as pausas não cabem, mostra só as mais recentes e resume as
+    // anteriores numa linha, para a lista não passar por cima dos botões.
+    primeira_pausa: int
+    primeira_pausa = 0
+
+    if len(jornada.pausas) > linhas_livres {
+        primeira_pausa = len(jornada.pausas) - (linhas_livres - 1)
+    }
+
+    // A entrada é a marca 0; cada pausa tem uma ou duas marcas depois dela.
+    marca: int
+    marca = 1
+
+    for pausa in jornada.pausas[:primeira_pausa] {
+        marca += marcas_da_pausa(pausa)
+    }
+
+    if primeira_pausa > 0 {
+        cor_do_resumo: rl.Color
+        cor_do_resumo = rl.DARKGRAY
+
+        if esta_destacada(visao, 1, marca - 1) {
+            cor_do_resumo = visao.cor_destaque
+        }
+
+        escrever_linha(fmt.ctprintf("+%d pausas anteriores", primeira_pausa), &y, cor_do_resumo)
+    }
+
+    for pausa in jornada.pausas[primeira_pausa:] {
+        fim: string
+        fim = "em andamento"
+
+        if pausa.terminada {
+            fim = hora_texto(pausa.fim)
+        }
+
+        ultima_marca: int
+        ultima_marca = marca + marcas_da_pausa(pausa) - 1
+
+        escrever_linha(fmt.ctprintf("%v: %s - %s",
+                                    pausa.tipo,
+                                    hora_texto(pausa.inicio),
+                                    fim), &y, cor_da_linha(visao, marca, ultima_marca))
+
+        marca = ultima_marca + 1
+    }
+
+    if jornada.estado == .Encerrada {
+        escrever_linha(fmt.ctprintf("Saida: %s", hora_texto(jornada.saida)), &y, cor_da_linha(visao, marca, marca))
+    }
+}
+
+desenhar_botoes :: proc(jornada: ^Jornada) -> (houve_acao: bool) {
+
+    botao: rl.Rectangle
+    botao = PRIMEIRO_BOTAO
+
+    switch jornada.estado {
+    case .Nao_Iniciada:
+        if rl.GuiButton(botao, "Iniciar jornada") {
+            iniciar_jornada(jornada)
+            houve_acao = true
+        }
+
+    case .Trabalhando:
+        if rl.GuiButton(botao, "Almoco") {
+            iniciar_pausa(jornada, .Almoco)
+            houve_acao = true
+        }
+
+        botao.x += LARGURA_BOTAO + ESPACO_BOTAO
+        if rl.GuiButton(botao, "Parada") {
+            iniciar_pausa(jornada, .Parada)
+            houve_acao = true
+        }
+
+        botao.x += LARGURA_BOTAO + ESPACO_BOTAO
+        if rl.GuiButton(botao, "Encerrar jornada") {
+            encerrar_jornada(jornada)
+            houve_acao = true
+        }
+
+    case .Em_Pausa:
+        if rl.GuiButton(botao, "Voltar ao trabalho") {
+            terminar_pausa(jornada)
+            houve_acao = true
+        }
+
+    case .Encerrada:
+        if rl.GuiButton(botao, "Reabrir jornada") {
+            reabrir_jornada(jornada)
+            houve_acao = true
+        }
+    }
+
+    return
+}
+
+// A saída esquecida começa na última batida do dia, para os horários já
+// estarem em ordem, e a edição abre nela para o usuário pôr a hora certa.
+// Se uma pausa ficou aberta, ela também é fechada e a edição começa pelo fim
+// dela. Como a edição guarda a cópia antes disso, o Cancelar desfaz tudo.
+registrar_saida :: proc(ponto: ^Ponto) {
+
+    jornada: ^Jornada
+    jornada = &ponto.jornada_vista
+
+    iniciar_edicao(ponto)
+
+    primeira_marca_nova: int
+    primeira_marca_nova = len(marcacoes(jornada))
+
+    ultima: Hora
+    ultima = ultima_marcacao(jornada^)
+
+    if jornada.estado == .Em_Pausa {
+        pausa: ^Pausa
+        pausa = &jornada.pausas[len(jornada.pausas) - 1]
+
+        pausa.fim = ultima
+        pausa.terminada = true
+    }
+
+    jornada.saida = ultima
+    jornada.estado = .Encerrada
+    ponto.edicao.indice = primeira_marca_nova
+}
+
+desenhar_botoes_dia_passado :: proc(ponto: ^Ponto) {
+
+    if rl.GuiButton(PRIMEIRO_BOTAO, "Voltar para hoje") {
+        ponto.dia_visto = ponto.hoje
+        return
+    }
+
+    estado: Estado
+    estado = ponto.jornada_vista.estado
+
+    if estado != .Trabalhando && estado != .Em_Pausa {
+        return
+    }
+
+    botao: rl.Rectangle
+    botao = PRIMEIRO_BOTAO
+    botao.x += LARGURA_BOTAO + ESPACO_BOTAO
+
+    if rl.GuiButton(botao, "Registrar saida") {
+        registrar_saida(ponto)
+    }
+}
+
+montar_visao :: proc(ponto: ^Ponto) -> Visao_Jornada {
+
+    jornada: ^Jornada
+    jornada = jornada_em_tela(ponto)
+
+    visao: Visao_Jornada
+    visao = Visao_Jornada{marca_destacada = SEM_DESTAQUE, cor_destaque = rl.BLUE}
+
+    if ponto.dia_visto == ponto.hoje {
+        visao.agora = get_hora_atual()
+        visao.titulo = fmt.ctprintf("Agora: %s", hora_texto(visao.agora))
+    } else {
+        visao.agora = ultima_marcacao(jornada^)
+        visao.titulo = fmt.ctprintf("Dia: %s", data_texto(ponto.dia_visto))
+    }
+
+    if ponto.edicao.ativa {
+        visao.marca_destacada = ponto.edicao.indice
+
+        if !horarios_em_ordem(jornada, limite_do_dia(ponto)) {
+            visao.cor_destaque = rl.RED
+        }
+    }
+
+    return visao
+}
+
+desenhar_dia :: proc(ponto: ^Ponto) {
+
+    jornada: ^Jornada
+    jornada = jornada_em_tela(ponto)
+
+    desenhar_jornada(jornada^, montar_visao(ponto))
+
+    if ponto.edicao.ativa {
+        desenhar_edicao(ponto)
+        return
+    }
+
+    if jornada.estado != .Nao_Iniciada && rl.GuiButton(BOTAO_EDITAR, "Editar") {
+        iniciar_edicao(ponto)
+        return
+    }
+
+    if ponto.dia_visto != ponto.hoje {
+        desenhar_botoes_dia_passado(ponto)
+        return
+    }
+
+    if desenhar_botoes(jornada) {
+        salvar_jornada(jornada^, caminho_do_dia(ponto.pasta, ponto.hoje))
+        marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
+    }
+}
+
+// Só os dias que têm arquivo salvo viram botão; os outros são apenas texto.
+desenhar_calendario :: proc(ponto: ^Ponto) -> (dia_clicado: int) {
+
+    calendario: ^Calendario
+    calendario = &ponto.calendario
+
+    if rl.GuiButton({CALENDARIO_X, MARGEM, CELULA, CELULA}, "<") {
+        mudar_mes(ponto, -1)
+    }
+
+    if rl.GuiButton({CALENDARIO_X + 6 * CELULA, MARGEM, CELULA, CELULA}, ">") {
+        mudar_mes(ponto, 1)
+    }
+
+    nomes_dos_meses := NOMES_DOS_MESES
+    rl.DrawText(fmt.ctprintf("%s %d", nomes_dos_meses[calendario.mes - 1], calendario.ano),
+                CALENDARIO_X + CELULA + 8,
+                MARGEM + 8,
+                TAMANHO_FONTE_CALENDARIO,
+                rl.BLACK)
+
+    letras := LETRAS_DA_SEMANA
+    for letra, coluna in letras {
+        rl.DrawText(letra,
+                    CALENDARIO_X + i32(coluna) * CELULA + 12,
+                    MARGEM + CELULA + 8,
+                    TAMANHO_FONTE_CALENDARIO,
+                    rl.DARKGRAY)
+    }
+
+    primeiro_dia: int
+    primeiro_dia = int(time.weekday(time.datetime_to_time(calendario.ano, calendario.mes, 1, 0, 0, 0)))
+
+    for dia in 1..=dias_no_mes(calendario.ano, calendario.mes) {
+        posicao: int
+        posicao = primeiro_dia + dia - 1
+
+        celula: rl.Rectangle
+        celula = rl.Rectangle{CALENDARIO_X + f32(posicao % DIAS_DA_SEMANA) * CELULA,
+                              MARGEM + 2 * CELULA + f32(posicao / DIAS_DA_SEMANA) * CELULA,
+                              CELULA,
+                              CELULA}
+
+        if calendario.dias_com_registro[dia] {
+            if rl.GuiButton(celula, fmt.ctprintf("%d", dia)) {
+                dia_clicado = dia
+            }
+        } else {
+            rl.DrawText(fmt.ctprintf("%d", dia), i32(celula.x) + 6, i32(celula.y) + 8, TAMANHO_FONTE_CALENDARIO, rl.GRAY)
+        }
+
+        if (Data{calendario.ano, calendario.mes, dia}) == ponto.hoje {
+            rl.DrawRectangleLinesEx(celula, 2, rl.RED)
+        }
+    }
+
+    return
+}
+
+saldo_texto :: proc(segundos: int) -> string {
+
+    if segundos < 0 {
+        return fmt.tprintf("-%s", hora_texto(hora_de_segundos(-segundos)))
+    }
+
+    return fmt.tprintf("+%s", hora_texto(hora_de_segundos(segundos)))
+}
+
+// O nome do mês já está no topo do calendário; por isso as linhas não repetem
+// "no mes" e cabem as três acima dos botões.
+desenhar_resumo_do_mes :: proc(ponto: ^Ponto) {
+
+    trabalhadas: int
+    trabalhadas = ponto.calendario.trabalhadas_dias_anteriores
+
+    extras: int
+    extras = ponto.calendario.extras_dias_anteriores
+
+    saldo: int
+    saldo = ponto.calendario.saldo_dias_anteriores
+
+    if ponto.calendario.ano == ponto.hoje.ano && ponto.calendario.mes == ponto.hoje.mes {
+        agora: Hora
+        agora = get_hora_atual()
+
+        trabalhadas_hoje: int
+        trabalhadas_hoje = segundos_trabalhados(ponto.jornada_hoje, agora)
+
+        trabalhadas += trabalhadas_hoje
+        extras += horas_extras(trabalhadas_hoje)
+        saldo += saldo_de_hoje(ponto.jornada_hoje, agora)
+    }
+
+    cor_do_saldo: rl.Color
+    cor_do_saldo = rl.DARKGREEN
+
+    if saldo < 0 {
+        cor_do_saldo = rl.RED
+    }
+
+    y: i32
+    y = RESUMO_DO_MES_Y
+
+    rl.DrawText(fmt.ctprintf("Horas: %s", hora_texto(hora_de_segundos(trabalhadas))),
+                CALENDARIO_X,
+                y,
+                TAMANHO_FONTE_CALENDARIO,
+                rl.BLACK)
+    y += ESPACO_LINHA_CALENDARIO
+
+    rl.DrawText(fmt.ctprintf("Extras: %s", saldo_texto(extras)),
+                CALENDARIO_X,
+                y,
+                TAMANHO_FONTE_CALENDARIO,
+                rl.DARKGREEN)
+    y += ESPACO_LINHA_CALENDARIO
+
+    rl.DrawText(fmt.ctprintf("Banco: %s", saldo_texto(saldo)),
+                CALENDARIO_X,
+                y,
+                TAMANHO_FONTE_CALENDARIO,
+                cor_do_saldo)
+}
+
+iniciar_ponto :: proc(ponto: ^Ponto) -> bool {
+
+    dados_do_usuario, erro := os.user_data_dir(context.allocator)
+    if erro != nil {
+        fmt.eprintln("Erro ao achar a pasta de dados do usuario -", erro)
+        return false
+    }
+    defer delete(dados_do_usuario)
+
+    ponto.pasta = fmt.aprintf("%s/%s", dados_do_usuario, NOME_PASTA)
+
+    erro = os.make_directory_all(ponto.pasta)
+    if erro != nil {
+        fmt.eprintln("Erro ao criar a pasta", ponto.pasta, "-", erro)
+        return false
+    }
+
+    ponto.hoje = get_data_atual()
+    ponto.dia_visto = ponto.hoje
+    ponto.calendario = Calendario{ano = ponto.hoje.ano, mes = ponto.hoje.mes}
+
+    caminho: string
+    caminho = caminho_do_dia(ponto.pasta, ponto.hoje)
+
+    // Se o arquivo de hoje existe mas não abre, para aqui em vez de começar
+    // um dia vazio que seria salvo por cima dele no primeiro clique.
+    if os.exists(caminho) && !carregar_jornada(caminho, &ponto.jornada_hoje) {
+        return false
+    }
+
+    marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
+    somar_horas_do_mes(&ponto.calendario, ponto.pasta, ponto.hoje)
+    return true
+}
+
+encerrar_ponto :: proc(ponto: ^Ponto) {
+    limpar_jornada(&ponto.jornada_hoje)
+    limpar_jornada(&ponto.jornada_vista)
+    limpar_jornada(&ponto.edicao.copia)
+    delete(ponto.pasta)
+}
+
+main :: proc() {
+    rl.InitWindow(WIDTH, HEIGHT, TITLE)
+    defer rl.CloseWindow()
+
+    rl.SetTargetFPS(FPS)
+    rl.GuiSetStyle(.DEFAULT, i32(rl.GuiDefaultProperty.TEXT_SIZE), TAMANHO_FONTE_BOTAO)
+
+    ponto: Ponto
+    if !iniciar_ponto(&ponto) {
+        return
+    }
+    defer encerrar_ponto(&ponto)
+
+    for !rl.WindowShouldClose() {
+        rl.BeginDrawing()
+        rl.ClearBackground(COR_FUNDO)
+
+        desenhar_dia(&ponto)
+
+        dia_clicado: int
+        dia_clicado = desenhar_calendario(&ponto)
+
+        // Trocar de dia no meio de uma edição faria o OK salvar no dia errado.
+        if dia_clicado != 0 && !ponto.edicao.ativa {
+            abrir_dia(&ponto, dia_clicado)
+        }
+
+        desenhar_resumo_do_mes(&ponto)
+
+        rl.EndDrawing()
+
+        // Os textos da tela usam a memória temporária; sem liberar a cada
+        // quadro, ela cresce 60 vezes por segundo até fechar a janela.
+        free_all(context.temp_allocator)
+    }
+}

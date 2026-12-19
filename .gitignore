@@ -1,0 +1,9 @@
+# Executáveis gerados por odin build / odin run / odin test
+/ponto
+/ponto.bin
+*.dSYM/
+
+# Arquivos temporários do Emacs
+*~
+\#*\#
+.\#*
