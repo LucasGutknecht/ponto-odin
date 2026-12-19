@@ -199,20 +199,88 @@ soma_as_horas_do_mes :: proc(t: ^testing.T) {
 
     salvar_mes_de_exemplo(pasta)
 
-    calendario := Calendario{ano = 2026, mes = 12}
-    marcar_dias_com_registro(&calendario, pasta)
-    somar_horas_do_mes(&calendario, pasta, HOJE_DE_TESTE)
+    // Sem primeiro dia definido não há faltas; aqui só contam os dias salvos.
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    marcar_dias_com_registro(&ponto.calendario, pasta)
+    somar_horas_do_mes(&ponto)
 
     // Hoje fica de fora: é somado ao vivo na tela.
-    testing.expect_value(t, calendario.trabalhadas_dias_anteriores, 25 * SEGUNDOS_POR_HORA + 45 * SEGUNDOS_POR_MINUTO)
-    testing.expect_value(t, calendario.extras_dias_anteriores, 2 * SEGUNDOS_POR_HORA + 45 * SEGUNDOS_POR_MINUTO)
-    testing.expect_value(t, calendario.saldo_dias_anteriores, 1 * SEGUNDOS_POR_HORA + 45 * SEGUNDOS_POR_MINUTO)
+    testing.expect_value(t, ponto.calendario.trabalhadas_dias_anteriores, 25 * SEGUNDOS_POR_HORA + 45 * SEGUNDOS_POR_MINUTO)
+    testing.expect_value(t, ponto.calendario.extras_dias_anteriores, 2 * SEGUNDOS_POR_HORA + 45 * SEGUNDOS_POR_MINUTO)
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, 1 * SEGUNDOS_POR_HORA + 45 * SEGUNDOS_POR_MINUTO)
 
-    calendario = Calendario{ano = 2026, mes = 11}
-    marcar_dias_com_registro(&calendario, pasta)
-    somar_horas_do_mes(&calendario, pasta, HOJE_DE_TESTE)
+    ponto.calendario = Calendario{ano = 2026, mes = 11}
+    marcar_dias_com_registro(&ponto.calendario, pasta)
+    somar_horas_do_mes(&ponto)
 
-    testing.expect_value(t, calendario.extras_dias_anteriores, 2 * SEGUNDOS_POR_HORA)
+    testing.expect_value(t, ponto.calendario.extras_dias_anteriores, 2 * SEGUNDOS_POR_HORA)
+}
+
+@(test)
+carga_depende_do_dia_da_semana_e_dos_feriados :: proc(t: ^testing.T) {
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 21}), 8 * SEGUNDOS_POR_HORA)  // segunda
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 19}), 0)                      // sábado
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 20}), 0)                      // domingo
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 25}), 0)                      // Natal, sexta
+    testing.expect_value(t, carga_do_dia(Data{2027, 4, 21}), 0)                       // Tiradentes, quarta
+}
+
+@(test)
+dia_util_sem_registro_conta_como_falta :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_encerrado(pasta, Data{2026, 12, 15}, Hora{16, 0, 0})  // terça, 7h
+    salvar_dia_encerrado(pasta, Data{2026, 12, 17}, Hora{17, 0, 0})  // quinta, 8h
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    ponto.primeiro_dia = Data{2026, 12, 14}
+    marcar_dias_com_registro(&ponto.calendario, pasta)
+    somar_horas_do_mes(&ponto)
+
+    // Faltas: segunda 14, quarta 16 e sexta 18 (3 x -8h), mais -1h da terça.
+    // Antes do dia 14 nada conta, e o sábado 19 (hoje) também não.
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -25 * SEGUNDOS_POR_HORA)
+
+    testing.expect(t, eh_falta(&ponto, Data{2026, 12, 16}))
+    testing.expect(t, !eh_falta(&ponto, Data{2026, 12, 11}))  // antes do primeiro dia
+    testing.expect(t, !eh_falta(&ponto, Data{2026, 12, 13}))  // domingo
+    testing.expect(t, !eh_falta(&ponto, Data{2026, 12, 21}))  // futuro
+}
+
+@(test)
+trabalho_na_folga_e_todo_extra :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_encerrado(pasta, Data{2026, 12, 12}, Hora{13, 0, 0})  // sábado, 4h
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    marcar_dias_com_registro(&ponto.calendario, pasta)
+    somar_horas_do_mes(&ponto)
+
+    testing.expect_value(t, ponto.calendario.extras_dias_anteriores, 4 * SEGUNDOS_POR_HORA)
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, 4 * SEGUNDOS_POR_HORA)
+}
+
+@(test)
+acha_o_primeiro_dia_registrado :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    testing.expect_value(t, primeiro_dia_registrado(pasta), Data{})
+
+    salvar_dia_encerrado(pasta, Data{2026, 12, 10}, Hora{17, 0, 0})
+    salvar_dia_encerrado(pasta, Data{2026, 11, 30}, Hora{17, 0, 0})
+
+    // Arquivos que não são de um dia são ignorados.
+    testing.expect_value(t, os.write_entire_file(fmt.tprintf("%s/notas.txt", pasta), []byte{}), nil)
+    testing.expect_value(t, os.write_entire_file(fmt.tprintf("%s/2026-01-01.json.tmp", pasta), []byte{}), nil)
+
+    testing.expect_value(t, primeiro_dia_registrado(pasta), Data{2026, 11, 30})
 }
 
 @(test)
@@ -224,12 +292,17 @@ saldo_de_hoje_so_cobra_o_que_falta_no_fim_do_dia :: proc(t: ^testing.T) {
     jornada.estado = .Trabalhando
     jornada.entrada = Hora{8, 0, 0}
 
-    testing.expect_value(t, saldo_de_hoje(jornada, Hora{11, 0, 0}), 0)
-    testing.expect_value(t, saldo_de_hoje(jornada, Hora{17, 0, 0}), SEGUNDOS_POR_HORA)
+    oito_horas :: 8 * SEGUNDOS_POR_HORA
+
+    testing.expect_value(t, saldo_de_hoje(jornada, Hora{11, 0, 0}, oito_horas), 0)
+    testing.expect_value(t, saldo_de_hoje(jornada, Hora{17, 0, 0}, oito_horas), SEGUNDOS_POR_HORA)
+
+    // Na folga, as horas feitas já são todas extra.
+    testing.expect_value(t, saldo_de_hoje(jornada, Hora{10, 0, 0}, 0), 2 * SEGUNDOS_POR_HORA)
 
     jornada.estado = .Encerrada
     jornada.saida = Hora{15, 0, 0}
-    testing.expect_value(t, saldo_de_hoje(jornada, Hora{23, 0, 0}), -SEGUNDOS_POR_HORA)
+    testing.expect_value(t, saldo_de_hoje(jornada, Hora{23, 0, 0}, oito_horas), -SEGUNDOS_POR_HORA)
 }
 
 @(test)

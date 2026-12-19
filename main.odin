@@ -4,6 +4,8 @@ import "core:c/libc"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
+import "core:strings"
 import "core:time"
 import "core:time/datetime"
 import rl "vendor:raylib"
@@ -15,7 +17,25 @@ NOME_PASTA :: "Ponto"
 
 SEGUNDOS_POR_MINUTO :: 60
 SEGUNDOS_POR_HORA :: 60 * SEGUNDOS_POR_MINUTO
-CARGA_HORARIA :: 8 * SEGUNDOS_POR_HORA
+
+CARGA_POR_DIA_DA_SEMANA :: [time.Weekday]int{
+    .Sunday    = 0,
+    .Monday    = 8 * SEGUNDOS_POR_HORA,
+    .Tuesday   = 8 * SEGUNDOS_POR_HORA,
+    .Wednesday = 8 * SEGUNDOS_POR_HORA,
+    .Thursday  = 8 * SEGUNDOS_POR_HORA,
+    .Friday    = 8 * SEGUNDOS_POR_HORA,
+    .Saturday  = 0,
+}
+
+// Só os feriados nacionais de data fixa; os móveis (Sexta-feira Santa,
+// Corpus Christi) mudam de dia a cada ano.
+FERIADOS_FIXOS :: [?]Dia_Do_Ano{
+    {1, 1}, {4, 21}, {5, 1}, {9, 7}, {10, 12}, {11, 2}, {11, 15}, {11, 20}, {12, 25},
+}
+
+EXTENSAO_ARQUIVO :: ".json"
+TAMANHO_NOME_ARQUIVO :: len("AAAA-MM-DD") + len(EXTENSAO_ARQUIVO)
 
 FPS :: 60
 COR_FUNDO :: rl.Color{241, 241, 241, 204}
@@ -67,6 +87,10 @@ Data :: struct {
     ano, mes, dia: int
 }
 
+Dia_Do_Ano :: struct {
+    mes, dia: int
+}
+
 Tipo_Pausa :: enum {
     Almoco,
     Parada,
@@ -116,11 +140,16 @@ Ponto :: struct {
     jornada_hoje, jornada_vista: Jornada,
     calendario: Calendario,
     edicao: Edicao,
+
+    // A partir dele o dia útil sem registro conta como falta; Data{} enquanto
+    // nenhum dia foi salvo.
+    primeiro_dia: Data,
 }
 
 Visao_Jornada :: struct {
     titulo: cstring,
     agora: Hora,
+    carga: int,
     marca_destacada: int,
     cor_destaque: rl.Color,
 }
@@ -228,11 +257,12 @@ data_texto :: proc(d: Data) -> string {
 }
 
 caminho_do_dia :: proc(pasta: string, d: Data) -> string {
-    return fmt.tprintf("%s/%04d-%02d-%02d.json",
+    return fmt.tprintf("%s/%04d-%02d-%02d%s",
                        pasta,
                        d.ano,
                        d.mes,
-                       d.dia)
+                       d.dia,
+                       EXTENSAO_ARQUIVO)
 }
 
 dias_no_mes :: proc(ano, mes: int) -> int {
@@ -340,25 +370,113 @@ marcar_dias_com_registro :: proc(calendario: ^Calendario, pasta: string) {
     }
 }
 
-horas_extras :: proc(trabalhados: int) -> int {
-    return max(0, trabalhados - CARGA_HORARIA)
+data_como_numero :: proc(d: Data) -> int {
+    return d.ano * 10000 + d.mes * 100 + d.dia
+}
+
+eh_feriado :: proc(d: Data) -> bool {
+
+    for feriado in FERIADOS_FIXOS {
+        if feriado.mes == d.mes && feriado.dia == d.dia {
+            return true
+        }
+    }
+
+    return false
+}
+
+carga_do_dia :: proc(d: Data) -> int {
+
+    if eh_feriado(d) {
+        return 0
+    }
+
+    dia_da_semana: time.Weekday
+    dia_da_semana = time.weekday(time.datetime_to_time(d.ano, d.mes, d.dia, 0, 0, 0))
+
+    cargas := CARGA_POR_DIA_DA_SEMANA
+    return cargas[dia_da_semana]
+}
+
+// Só conta falta em dia útil já passado e a partir do primeiro dia
+// registrado: antes dele o usuário ainda não usava o app.
+eh_falta :: proc(ponto: ^Ponto, d: Data) -> bool {
+
+    if ponto.primeiro_dia == (Data{}) {
+        return false
+    }
+
+    if data_como_numero(d) < data_como_numero(ponto.primeiro_dia) {
+        return false
+    }
+
+    if data_como_numero(d) >= data_como_numero(ponto.hoje) {
+        return false
+    }
+
+    return carga_do_dia(d) > 0
+}
+
+data_do_arquivo :: proc(nome: string) -> (d: Data, ok: bool) {
+
+    if len(nome) != TAMANHO_NOME_ARQUIVO || !strings.has_suffix(nome, EXTENSAO_ARQUIVO) {
+        return
+    }
+
+    d.ano = strconv.parse_int(nome[0:4], 10) or_return
+    d.mes = strconv.parse_int(nome[5:7], 10) or_return
+    d.dia = strconv.parse_int(nome[8:10], 10) or_return
+
+    return d, true
+}
+
+// Devolve Data{} quando ainda não há nenhum dia salvo.
+primeiro_dia_registrado :: proc(pasta: string) -> Data {
+
+    arquivos, erro := os.read_all_directory_by_path(pasta, context.temp_allocator)
+    if erro != nil {
+        fmt.eprintln("Erro ao ler a pasta", pasta, "-", erro)
+        return {}
+    }
+
+    primeiro: Data
+
+    for arquivo in arquivos {
+        d, ok := data_do_arquivo(arquivo.name)
+        if !ok {
+            continue
+        }
+
+        if primeiro == (Data{}) || data_como_numero(d) < data_como_numero(primeiro) {
+            primeiro = d
+        }
+    }
+
+    return primeiro
+}
+
+horas_extras :: proc(trabalhados, carga: int) -> int {
+    return max(0, trabalhados - carga)
 }
 
 // Enquanto o dia não acaba, o que falta ainda não é débito; só o extra já
 // feito entra no banco.
-saldo_de_hoje :: proc(jornada: Jornada, agora: Hora) -> int {
+saldo_de_hoje :: proc(jornada: Jornada, agora: Hora, carga: int) -> int {
 
     trabalhados: int
     trabalhados = segundos_trabalhados(jornada, agora)
 
     if jornada.estado == .Encerrada {
-        return trabalhados - CARGA_HORARIA
+        return trabalhados - carga
     }
 
-    return horas_extras(trabalhados)
+    return horas_extras(trabalhados, carga)
 }
 
-somar_horas_do_mes :: proc(calendario: ^Calendario, pasta: string, hoje: Data) {
+somar_horas_do_mes :: proc(ponto: ^Ponto) {
+
+    calendario: ^Calendario
+    calendario = &ponto.calendario
 
     calendario.trabalhadas_dias_anteriores = 0
     calendario.extras_dias_anteriores = 0
@@ -368,12 +486,22 @@ somar_horas_do_mes :: proc(calendario: ^Calendario, pasta: string, hoje: Data) {
         data: Data
         data = Data{calendario.ano, calendario.mes, dia}
 
-        if !calendario.dias_com_registro[dia] || data == hoje {
+        if data == ponto.hoje {
+            continue
+        }
+
+        carga: int
+        carga = carga_do_dia(data)
+
+        if !calendario.dias_com_registro[dia] {
+            if eh_falta(ponto, data) {
+                calendario.saldo_dias_anteriores -= carga
+            }
             continue
         }
 
         jornada: Jornada
-        if !carregar_jornada(caminho_do_dia(pasta, data), &jornada) {
+        if !carregar_jornada(caminho_do_dia(ponto.pasta, data), &jornada) {
             continue
         }
 
@@ -381,8 +509,8 @@ somar_horas_do_mes :: proc(calendario: ^Calendario, pasta: string, hoje: Data) {
         trabalhados = segundos_trabalhados(jornada, ultima_marcacao(jornada))
 
         calendario.trabalhadas_dias_anteriores += trabalhados
-        calendario.extras_dias_anteriores += horas_extras(trabalhados)
-        calendario.saldo_dias_anteriores += trabalhados - CARGA_HORARIA
+        calendario.extras_dias_anteriores += horas_extras(trabalhados, carga)
+        calendario.saldo_dias_anteriores += trabalhados - carga
         limpar_jornada(&jornada)
     }
 }
@@ -405,7 +533,7 @@ mudar_mes :: proc(ponto: ^Ponto, quantidade: int) {
     }
 
     marcar_dias_com_registro(calendario, ponto.pasta)
-    somar_horas_do_mes(calendario, ponto.pasta, ponto.hoje)
+    somar_horas_do_mes(ponto)
 }
 
 // O dia anterior já está no arquivo, porque cada batida e cada edição salvam.
@@ -430,7 +558,7 @@ virar_o_dia :: proc(ponto: ^Ponto, novo_dia: Data) {
     }
 
     marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
-    somar_horas_do_mes(&ponto.calendario, ponto.pasta, ponto.hoje)
+    somar_horas_do_mes(ponto)
 }
 
 abrir_dia :: proc(ponto: ^Ponto, dia: int) {
@@ -542,7 +670,7 @@ confirmar_edicao :: proc(ponto: ^Ponto) {
     ponto.edicao = {}
 
     marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
-    somar_horas_do_mes(&ponto.calendario, ponto.pasta, ponto.hoje)
+    somar_horas_do_mes(ponto)
 }
 
 cancelar_edicao :: proc(ponto: ^Ponto) {
@@ -639,6 +767,11 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
 
     escrever_linha(visao.titulo, &y)
 
+    if jornada.estado == .Nao_Iniciada && visao.carga == 0 {
+        escrever_linha("Folga", &y)
+        return
+    }
+
     if jornada.estado == .Nao_Iniciada {
         escrever_linha("Jornada nao iniciada", &y)
         return
@@ -649,15 +782,15 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
 
     escrever_linha(fmt.ctprintf("Trabalhadas: %s", hora_texto(hora_de_segundos(trabalhados))), &y)
 
-    if trabalhados < CARGA_HORARIA {
-        escrever_linha(fmt.ctprintf("Faltam: -%s", hora_texto(hora_de_segundos(CARGA_HORARIA - trabalhados))),
+    if trabalhados < visao.carga {
+        escrever_linha(fmt.ctprintf("Faltam: -%s", hora_texto(hora_de_segundos(visao.carga - trabalhados))),
                        &y,
                        rl.RED)
     }
 
     // DARKGREEN porque o GREEN do raylib quase some no fundo claro.
-    if trabalhados > CARGA_HORARIA {
-        escrever_linha(fmt.ctprintf("Extras: +%s", hora_texto(hora_de_segundos(trabalhados - CARGA_HORARIA))),
+    if trabalhados > visao.carga {
+        escrever_linha(fmt.ctprintf("Extras: +%s", hora_texto(hora_de_segundos(trabalhados - visao.carga))),
                        &y,
                        rl.DARKGREEN)
     }
@@ -828,7 +961,11 @@ montar_visao :: proc(ponto: ^Ponto) -> Visao_Jornada {
     jornada = jornada_em_tela(ponto)
 
     visao: Visao_Jornada
-    visao = Visao_Jornada{marca_destacada = SEM_DESTAQUE, cor_destaque = rl.BLUE}
+    visao = Visao_Jornada{
+        carga = carga_do_dia(ponto.dia_visto),
+        marca_destacada = SEM_DESTAQUE,
+        cor_destaque = rl.BLUE,
+    }
 
     if ponto.dia_visto == ponto.hoje {
         visao.agora = get_hora_atual()
@@ -874,6 +1011,10 @@ desenhar_dia :: proc(ponto: ^Ponto) {
     if desenhar_botoes(jornada) {
         salvar_jornada(jornada^, caminho_do_dia(ponto.pasta, ponto.hoje))
         marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
+
+        if ponto.primeiro_dia == (Data{}) {
+            ponto.primeiro_dia = ponto.hoje
+        }
     }
 }
 
@@ -925,7 +1066,14 @@ desenhar_calendario :: proc(ponto: ^Ponto) -> (dia_clicado: int) {
                 dia_clicado = dia
             }
         } else {
-            rl.DrawText(fmt.ctprintf("%d", dia), i32(celula.x) + 6, i32(celula.y) + 8, TAMANHO_FONTE_CALENDARIO, rl.GRAY)
+            cor: rl.Color
+            cor = rl.GRAY
+
+            if eh_falta(ponto, Data{calendario.ano, calendario.mes, dia}) {
+                cor = rl.RED
+            }
+
+            rl.DrawText(fmt.ctprintf("%d", dia), i32(celula.x) + 6, i32(celula.y) + 8, TAMANHO_FONTE_CALENDARIO, cor)
         }
 
         if (Data{calendario.ano, calendario.mes, dia}) == ponto.hoje {
@@ -965,9 +1113,12 @@ desenhar_resumo_do_mes :: proc(ponto: ^Ponto) {
         trabalhadas_hoje: int
         trabalhadas_hoje = segundos_trabalhados(ponto.jornada_hoje, agora)
 
+        carga_de_hoje: int
+        carga_de_hoje = carga_do_dia(ponto.hoje)
+
         trabalhadas += trabalhadas_hoje
-        extras += horas_extras(trabalhadas_hoje)
-        saldo += saldo_de_hoje(ponto.jornada_hoje, agora)
+        extras += horas_extras(trabalhadas_hoje, carga_de_hoje)
+        saldo += saldo_de_hoje(ponto.jornada_hoje, agora, carga_de_hoje)
     }
 
     cor_do_saldo: rl.Color
@@ -1021,6 +1172,7 @@ iniciar_ponto :: proc(ponto: ^Ponto) -> bool {
     ponto.hoje = get_data_atual()
     ponto.dia_visto = ponto.hoje
     ponto.calendario = Calendario{ano = ponto.hoje.ano, mes = ponto.hoje.mes}
+    ponto.primeiro_dia = primeiro_dia_registrado(ponto.pasta)
 
     caminho: string
     caminho = caminho_do_dia(ponto.pasta, ponto.hoje)
@@ -1032,7 +1184,7 @@ iniciar_ponto :: proc(ponto: ^Ponto) -> bool {
     }
 
     marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
-    somar_horas_do_mes(&ponto.calendario, ponto.pasta, ponto.hoje)
+    somar_horas_do_mes(ponto)
     return true
 }
 
