@@ -39,6 +39,18 @@ TAMANHO_NOME_ARQUIVO :: len("AAAA-MM-DD") + len(EXTENSAO_ARQUIVO)
 
 FPS :: 60
 COR_FUNDO :: rl.Color{241, 241, 241, 204}
+
+// A fonte vai dentro do executável, para o app não depender de ela estar
+// instalada. Fira Code é monoespaçada: os dígitos do relógio não pulam.
+FONTE_TTF :: #load("fontes/FiraCode-Regular.ttf")
+ESPACAMENTO_FONTE :: 0
+
+// ASCII visível mais o Latin-1, que tem todas as letras acentuadas do
+// português (á, â, ã, ç, é, ê, í, ó, ô, õ, ú).
+PRIMEIRO_ASCII :: 32
+ULTIMO_ASCII :: 126
+PRIMEIRO_LATIN1 :: 160
+ULTIMO_LATIN1 :: 255
 TAMANHO_FONTE :: 28
 MARGEM :: 20
 ESPACO_LINHA :: 36
@@ -100,7 +112,7 @@ RESUMO_DO_MES_Y :: MARGEM + 8 * CELULA + 8
 ESPACO_LINHA_CALENDARIO :: 26
 LETRAS_DA_SEMANA :: [DIAS_DA_SEMANA]cstring{"D", "S", "T", "Q", "Q", "S", "S"}
 NOMES_DOS_MESES :: [12]string{
-    "Janeiro", "Fevereiro", "Marco", "Abril", "Maio", "Junho",
+    "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
     "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
 }
 
@@ -174,6 +186,12 @@ Ponto :: struct {
     aviso_do_relatorio: cstring,
     aviso_ate: f64,
 }
+
+// Uma fonte por tamanho usado, para o texto sair nítido, sem escala. Ficam
+// globais como a fonte do raygui (GuiSetFont): são carregadas uma vez no
+// início e não precisam passar por todos os procedimentos de desenho.
+fonte_texto: rl.Font
+fonte_pequena: rl.Font
 
 Dia_Do_Relatorio :: struct {
     data: Data,
@@ -743,7 +761,7 @@ exportar_relatorio :: proc(ponto: ^Ponto) {
 desenhar_botao_relatorio :: proc(ponto: ^Ponto) {
 
     texto: cstring
-    texto = "CSV do mes"
+    texto = "CSV do mês"
 
     if rl.GetTime() < ponto.aviso_ate {
         texto = ponto.aviso_do_relatorio
@@ -777,7 +795,7 @@ mudar_mes :: proc(ponto: ^Ponto, quantidade: int) {
 
 // O dia anterior já está no arquivo, porque cada batida e cada edição salvam.
 // Se ficou aberto, continua aberto no histórico: a saída não é inventada, o
-// usuário registra a hora certa com "Registrar saida". Um dia que acabou de
+// usuário registra a hora certa com "Registrar saída". Um dia que acabou de
 // começar ainda não tem arquivo, então a jornada nova começa vazia.
 virar_o_dia :: proc(ponto: ^Ponto, novo_dia: Data) {
 
@@ -993,12 +1011,10 @@ linhas_que_cabem :: proc(y: i32) -> int {
 }
 
 escrever_linha :: proc(texto: cstring, y: ^i32, cor := rl.BLACK) {
-    rl.DrawText(texto, MARGEM, y^, TAMANHO_FONTE, cor)
+    rl.DrawTextEx(fonte_texto, texto, {MARGEM, f32(y^)}, TAMANHO_FONTE, ESPACAMENTO_FONTE, cor)
     y^ += ESPACO_LINHA
 }
 
-// A fonte padrão do raylib só tem caracteres ASCII; por isso os textos da
-// tela não levam acento ("Almoco", "Saida").
 desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
 
     y: i32
@@ -1012,7 +1028,7 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
     }
 
     if jornada.estado == .Nao_Iniciada {
-        escrever_linha("Jornada nao iniciada", &y)
+        escrever_linha("Jornada não iniciada", &y)
         return
     }
 
@@ -1071,6 +1087,8 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
         escrever_linha(fmt.ctprintf("+%d pausas anteriores", primeira_pausa), &y, cor_do_resumo)
     }
 
+    nomes_das_pausas := NOMES_DAS_PAUSAS
+
     for pausa in jornada.pausas[primeira_pausa:] {
         fim: string
         fim = "em andamento"
@@ -1082,8 +1100,8 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
         ultima_marca: int
         ultima_marca = marca + marcas_da_pausa(pausa) - 1
 
-        escrever_linha(fmt.ctprintf("%v: %s - %s",
-                                    pausa.tipo,
+        escrever_linha(fmt.ctprintf("%s: %s - %s",
+                                    nomes_das_pausas[pausa.tipo],
                                     hora_texto(pausa.inicio),
                                     fim), &y, cor_da_linha(visao, marca, ultima_marca))
 
@@ -1091,7 +1109,7 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
     }
 
     if jornada.estado == .Encerrada {
-        escrever_linha(fmt.ctprintf("Saida: %s", hora_texto(jornada.saida)), &y, cor_da_linha(visao, marca, marca))
+        escrever_linha(fmt.ctprintf("Saída: %s", hora_texto(jornada.saida)), &y, cor_da_linha(visao, marca, marca))
     }
 }
 
@@ -1108,7 +1126,7 @@ desenhar_botoes :: proc(jornada: ^Jornada) -> (houve_acao: bool) {
         }
 
     case .Trabalhando:
-        if rl.GuiButton(botao, "Almoco") {
+        if rl.GuiButton(botao, "Almoço") {
             iniciar_pausa(jornada, .Almoco)
             houve_acao = true
         }
@@ -1189,7 +1207,7 @@ desenhar_botoes_dia_passado :: proc(ponto: ^Ponto) {
     botao = PRIMEIRO_BOTAO
     botao.x += LARGURA_BOTAO + ESPACO_BOTAO
 
-    if rl.GuiButton(botao, "Registrar saida") {
+    if rl.GuiButton(botao, "Registrar saída") {
         registrar_saida(ponto)
     }
 }
@@ -1272,19 +1290,21 @@ desenhar_calendario :: proc(ponto: ^Ponto) -> (dia_clicado: int) {
     }
 
     nomes_dos_meses := NOMES_DOS_MESES
-    rl.DrawText(fmt.ctprintf("%s %d", nomes_dos_meses[calendario.mes - 1], calendario.ano),
-                CALENDARIO_X + CELULA + 8,
-                MARGEM + 8,
-                TAMANHO_FONTE_CALENDARIO,
-                rl.BLACK)
+    rl.DrawTextEx(fonte_pequena,
+                  fmt.ctprintf("%s %d", nomes_dos_meses[calendario.mes - 1], calendario.ano),
+                  {CALENDARIO_X + CELULA + 8, MARGEM + 8},
+                  TAMANHO_FONTE_CALENDARIO,
+                  ESPACAMENTO_FONTE,
+                  rl.BLACK)
 
     letras := LETRAS_DA_SEMANA
     for letra, coluna in letras {
-        rl.DrawText(letra,
-                    CALENDARIO_X + i32(coluna) * CELULA + 12,
-                    MARGEM + CELULA + 8,
-                    TAMANHO_FONTE_CALENDARIO,
-                    rl.DARKGRAY)
+        rl.DrawTextEx(fonte_pequena,
+                      letra,
+                      {CALENDARIO_X + f32(coluna) * CELULA + 12, MARGEM + CELULA + 8},
+                      TAMANHO_FONTE_CALENDARIO,
+                      ESPACAMENTO_FONTE,
+                      rl.DARKGRAY)
     }
 
     primeiro_dia: int
@@ -1312,7 +1332,12 @@ desenhar_calendario :: proc(ponto: ^Ponto) -> (dia_clicado: int) {
                 cor = rl.RED
             }
 
-            rl.DrawText(fmt.ctprintf("%d", dia), i32(celula.x) + 6, i32(celula.y) + 8, TAMANHO_FONTE_CALENDARIO, cor)
+            rl.DrawTextEx(fonte_pequena,
+                          fmt.ctprintf("%d", dia),
+                          {celula.x + 6, celula.y + 8},
+                          TAMANHO_FONTE_CALENDARIO,
+                          ESPACAMENTO_FONTE,
+                          cor)
         }
 
         if (Data{calendario.ano, calendario.mes, dia}) == ponto.hoje {
@@ -1333,7 +1358,7 @@ saldo_texto :: proc(segundos: int) -> string {
 }
 
 // O nome do mês já está no topo do calendário; por isso as linhas não repetem
-// "no mes" e cabem as três acima dos botões.
+// "no mês" e cabem as três acima dos botões.
 desenhar_resumo_do_mes :: proc(ponto: ^Ponto) {
 
     trabalhadas: int
@@ -1370,25 +1395,28 @@ desenhar_resumo_do_mes :: proc(ponto: ^Ponto) {
     y: i32
     y = RESUMO_DO_MES_Y
 
-    rl.DrawText(fmt.ctprintf("Horas: %s", hora_texto(hora_de_segundos(trabalhadas))),
-                CALENDARIO_X,
-                y,
-                TAMANHO_FONTE_CALENDARIO,
-                rl.BLACK)
+    rl.DrawTextEx(fonte_pequena,
+                  fmt.ctprintf("Horas: %s", hora_texto(hora_de_segundos(trabalhadas))),
+                  {CALENDARIO_X, f32(y)},
+                  TAMANHO_FONTE_CALENDARIO,
+                  ESPACAMENTO_FONTE,
+                  rl.BLACK)
     y += ESPACO_LINHA_CALENDARIO
 
-    rl.DrawText(fmt.ctprintf("Extras: %s", saldo_texto(extras)),
-                CALENDARIO_X,
-                y,
-                TAMANHO_FONTE_CALENDARIO,
-                rl.DARKGREEN)
+    rl.DrawTextEx(fonte_pequena,
+                  fmt.ctprintf("Extras: %s", saldo_texto(extras)),
+                  {CALENDARIO_X, f32(y)},
+                  TAMANHO_FONTE_CALENDARIO,
+                  ESPACAMENTO_FONTE,
+                  rl.DARKGREEN)
     y += ESPACO_LINHA_CALENDARIO
 
-    rl.DrawText(fmt.ctprintf("Banco: %s", saldo_texto(saldo)),
-                CALENDARIO_X,
-                y,
-                TAMANHO_FONTE_CALENDARIO,
-                cor_do_saldo)
+    rl.DrawTextEx(fonte_pequena,
+                  fmt.ctprintf("Banco: %s", saldo_texto(saldo)),
+                  {CALENDARIO_X, f32(y)},
+                  TAMANHO_FONTE_CALENDARIO,
+                  ESPACAMENTO_FONTE,
+                  cor_do_saldo)
 }
 
 iniciar_ponto :: proc(ponto: ^Ponto) -> bool {
@@ -1434,12 +1462,61 @@ encerrar_ponto :: proc(ponto: ^Ponto) {
     delete(ponto.pasta)
 }
 
+carregar_fonte :: proc(tamanho: i32) -> (fonte: rl.Font, ok: bool) {
+
+    codigos: [dynamic]rune
+    codigos = make([dynamic]rune, context.temp_allocator)
+
+    for codigo in PRIMEIRO_ASCII..=ULTIMO_ASCII {
+        append(&codigos, rune(codigo))
+    }
+
+    for codigo in PRIMEIRO_LATIN1..=ULTIMO_LATIN1 {
+        append(&codigos, rune(codigo))
+    }
+
+    dados := FONTE_TTF
+    fonte = rl.LoadFontFromMemory(".ttf", raw_data(dados), i32(len(dados)), tamanho, raw_data(codigos), i32(len(codigos)))
+
+    if !rl.IsFontValid(fonte) {
+        fmt.eprintln("Erro ao carregar a fonte no tamanho", tamanho)
+        return fonte, false
+    }
+
+    return fonte, true
+}
+
+carregar_fontes :: proc() -> bool {
+
+    ok: bool
+
+    fonte_texto, ok = carregar_fonte(TAMANHO_FONTE)
+    if !ok {
+        return false
+    }
+
+    fonte_pequena, ok = carregar_fonte(TAMANHO_FONTE_CALENDARIO)
+    if !ok {
+        return false
+    }
+
+    rl.GuiSetFont(fonte_pequena)
+    rl.GuiSetStyle(.DEFAULT, i32(rl.GuiDefaultProperty.TEXT_SPACING), ESPACAMENTO_FONTE)
+    return true
+}
+
 main :: proc() {
     rl.InitWindow(WIDTH, HEIGHT, TITLE)
     defer rl.CloseWindow()
 
     rl.SetTargetFPS(FPS)
     rl.GuiSetStyle(.DEFAULT, i32(rl.GuiDefaultProperty.TEXT_SIZE), TAMANHO_FONTE_BOTAO)
+
+    if !carregar_fontes() {
+        return
+    }
+    defer rl.UnloadFont(fonte_texto)
+    defer rl.UnloadFont(fonte_pequena)
 
     ponto: Ponto
     if !iniciar_ponto(&ponto) {
