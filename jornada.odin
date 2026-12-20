@@ -23,6 +23,33 @@ Estado :: enum {
     Encerrada,
 }
 
+// O que o usuário pode fazer com o dia de hoje, na tela e na bandeja.
+Acao_Da_Jornada :: enum {
+    Iniciar,
+    Almoco,
+    Parada,
+    Encerrar,
+    Voltar,
+    Reabrir,
+}
+
+NOMES_DAS_ACOES :: [Acao_Da_Jornada]cstring{
+    .Iniciar = "Iniciar jornada",
+    .Almoco = "Almoço",
+    .Parada = "Parada",
+    .Encerrar = "Encerrar jornada",
+    .Voltar = "Voltar ao trabalho",
+    .Reabrir = "Reabrir jornada",
+}
+
+// A ordem do enum é a ordem dos botões na tela e dos itens na bandeja.
+ACOES_DO_ESTADO :: [Estado]bit_set[Acao_Da_Jornada]{
+    .Nao_Iniciada = {.Iniciar},
+    .Trabalhando = {.Almoco, .Parada, .Encerrar},
+    .Em_Pausa = {.Voltar},
+    .Encerrada = {.Reabrir},
+}
+
 Jornada :: struct {
     estado: Estado,
     entrada, saida: Hora,
@@ -117,6 +144,24 @@ encerrar_jornada :: proc(jornada: ^Jornada) {
 reabrir_jornada :: proc(jornada: ^Jornada) {
     jornada.saida = {}
     jornada.estado = .Trabalhando
+}
+
+executar_acao :: proc(jornada: ^Jornada, acao: Acao_Da_Jornada) {
+
+    switch acao {
+    case .Iniciar:
+        iniciar_jornada(jornada)
+    case .Almoco:
+        iniciar_pausa(jornada, .Almoco)
+    case .Parada:
+        iniciar_pausa(jornada, .Parada)
+    case .Encerrar:
+        encerrar_jornada(jornada)
+    case .Voltar:
+        terminar_pausa(jornada)
+    case .Reabrir:
+        reabrir_jornada(jornada)
+    }
 }
 
 limpar_jornada :: proc(jornada: ^Jornada) {

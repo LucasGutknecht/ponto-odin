@@ -976,3 +976,125 @@ dia_passado_zerado_volta_a_ser_falta :: proc(t: ^testing.T) {
     testing.expect_value(t, ponto.jornada_vista.estado, Estado.Nao_Iniciada)
     testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -16 * SEGUNDOS_POR_HORA)
 }
+
+@(test)
+acao_de_hoje_segue_o_estado :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    defer liberar_ponto_de_teste(&ponto)
+
+    // "Voltar ao trabalho" sem pausa aberta não pode fazer nada.
+    registrar_acao_de_hoje(&ponto, .Voltar)
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Nao_Iniciada)
+    testing.expect(t, !os.exists(caminho_do_dia(pasta, HOJE_DE_TESTE)))
+
+    registrar_acao_de_hoje(&ponto, .Iniciar)
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Trabalhando)
+    testing.expect(t, os.exists(caminho_do_dia(pasta, HOJE_DE_TESTE)))
+    testing.expect_value(t, ponto.primeiro_dia, HOJE_DE_TESTE)
+
+    registrar_acao_de_hoje(&ponto, .Almoco)
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Em_Pausa)
+    testing.expect_value(t, ponto.jornada_hoje.pausas[0].tipo, Tipo_Pausa.Almoco)
+
+    lida: Jornada
+    defer limpar_jornada(&lida)
+    testing.expect(t, carregar_jornada(caminho_do_dia(pasta, HOJE_DE_TESTE), &lida))
+    testing.expect_value(t, lida.estado, Estado.Em_Pausa)
+}
+
+@(test)
+acao_de_hoje_espera_a_edicao :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    defer liberar_ponto_de_teste(&ponto)
+
+    ponto.jornada_hoje = Jornada{estado = .Trabalhando, entrada = Hora{8, 0, 0}}
+    iniciar_edicao(&ponto)
+
+    registrar_acao_de_hoje(&ponto, .Encerrar)
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Trabalhando)
+
+    cancelar_edicao(&ponto)
+}
+
+@(test)
+resumo_da_bandeja_em_minutos :: proc(t: ^testing.T) {
+
+    sexta :: Data{2026, 12, 18}  // 8h
+
+    ponto := ponto_de_teste("", sexta)
+    defer liberar_ponto_de_teste(&ponto)
+    ponto.hoje = sexta
+
+    resumo := resumo_da_bandeja(&ponto, Hora{9, 0, 0})
+    testing.expect_value(t, resumo, Resumo_Da_Bandeja{estado = .Nao_Iniciada, faltam = 8 * MINUTOS_POR_HORA})
+
+    ponto.jornada_hoje = Jornada{estado = .Trabalhando, entrada = Hora{8, 0, 0}}
+    resumo = resumo_da_bandeja(&ponto, Hora{11, 25, 59})
+    testing.expect_value(t, resumo.trabalhadas, 3 * MINUTOS_POR_HORA + 25)
+    testing.expect_value(t, resumo.faltam, 4 * MINUTOS_POR_HORA + 34)
+    testing.expect_value(t, resumo.extras, 0)
+
+    ponto.jornada_hoje.estado = .Encerrada
+    ponto.jornada_hoje.saida = Hora{16, 10, 0}
+    resumo = resumo_da_bandeja(&ponto, Hora{18, 0, 0})
+    testing.expect_value(t, resumo.trabalhadas, 8 * MINUTOS_POR_HORA + 10)
+    testing.expect_value(t, resumo.faltam, 0)
+    testing.expect_value(t, resumo.extras, 10)
+
+    // Num sábado não há carga: tudo é extra.
+    ponto.hoje = Data{2026, 12, 19}
+    resumo = resumo_da_bandeja(&ponto, Hora{18, 0, 0})
+    testing.expect_value(t, resumo.extras, 8 * MINUTOS_POR_HORA + 10)
+}
+
+@(test)
+textos_da_bandeja :: proc(t: ^testing.T) {
+
+    testing.expect_value(t, titulo_da_bandeja(Resumo_Da_Bandeja{estado = .Nao_Iniciada}), "")
+    testing.expect_value(t, titulo_da_bandeja(Resumo_Da_Bandeja{estado = .Em_Pausa, trabalhadas = 205}), " 03:25")
+
+    linhas := linhas_do_resumo(Resumo_Da_Bandeja{estado = .Trabalhando, trabalhadas = 205, faltam = 275})
+    testing.expect_value(t, len(linhas), 2)
+    testing.expect_value(t, linhas[0], "Trabalhando · 03:25 trabalhadas")
+    testing.expect_value(t, linhas[1], "Faltam 04:35")
+
+    linhas = linhas_do_resumo(Resumo_Da_Bandeja{estado = .Encerrada, trabalhadas = 490, extras = 10, editando = true})
+    testing.expect_value(t, len(linhas), 3)
+    testing.expect_value(t, linhas[0], "Jornada encerrada · 08:10 trabalhadas")
+    testing.expect_value(t, linhas[1], "Extras +00:10")
+    testing.expect_value(t, linhas[2], "Em edição na janela")
+
+    linhas = linhas_do_resumo(Resumo_Da_Bandeja{estado = .Nao_Iniciada})
+    testing.expect_value(t, len(linhas), 1)
+    testing.expect_value(t, linhas[0], "Jornada não iniciada")
+
+    free_all(context.temp_allocator)
+}
+
+@(test)
+atende_os_itens_da_bandeja :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    defer liberar_ponto_de_teste(&ponto)
+
+    testing.expect(t, !atender_item_da_bandeja(&ponto, SEM_PEDIDO))
+    testing.expect(t, !atender_item_da_bandeja(&ponto, int(Acao_Da_Jornada.Iniciar)))
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Trabalhando)
+
+    // Uma tag fora das ações não vira ação nenhuma.
+    testing.expect(t, !atender_item_da_bandeja(&ponto, TAG_SAIR + 1))
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Trabalhando)
+
+    testing.expect(t, atender_item_da_bandeja(&ponto, TAG_SAIR))
+}

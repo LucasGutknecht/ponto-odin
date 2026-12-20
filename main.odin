@@ -126,11 +126,65 @@ desenhar_tela_principal :: proc(ponto: ^Ponto) {
     }
 }
 
+// A bandeja pode pedir uma ação que o estado de agora não permite, ou com uma
+// edição aberta na janela, que o Cancelar desfaria.
+registrar_acao_de_hoje :: proc(ponto: ^Ponto, acao: Acao_Da_Jornada) {
+
+    jornada: ^Jornada
+    jornada = &ponto.jornada_hoje
+
+    acoes_do_estado := ACOES_DO_ESTADO
+
+    if ponto.edicao.ativa || acao not_in acoes_do_estado[jornada.estado] {
+        return
+    }
+
+    executar_acao(jornada, acao)
+    salvar_jornada(jornada^, caminho_do_dia(ponto.pasta, ponto.hoje))
+    marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
+
+    if ponto.primeiro_dia == (Data{}) {
+        ponto.primeiro_dia = ponto.hoje
+    }
+}
+
+atualizar_ponto :: proc(ponto: ^Ponto) {
+
+    data_atual: Data
+    data_atual = get_data_atual()
+
+    // No meio de uma edição, a virada espera o OK ou o Cancelar para não
+    // salvar a edição de ontem no arquivo de hoje.
+    if data_atual != ponto.hoje && !ponto.edicao.ativa {
+        virar_o_dia(ponto, data_atual)
+    }
+
+    atualizar_lembretes(ponto)
+}
+
+desenhar_quadro :: proc(ponto: ^Ponto) {
+
+    rl.BeginDrawing()
+    rl.ClearBackground(COR_FUNDO)
+
+    if ponto.tela_de_configuracao.aberta {
+        desenhar_configuracao(ponto)
+    } else {
+        desenhar_tela_principal(ponto)
+    }
+
+    rl.EndDrawing()
+
+    // Os textos da tela usam a memória temporária; sem liberar a cada
+    // quadro, ela cresce 60 vezes por segundo até fechar a janela.
+    free_all(context.temp_allocator)
+}
+
 main :: proc() {
     rl.InitWindow(WIDTH, HEIGHT, TITLE)
     defer rl.CloseWindow()
 
-    rl.SetTargetFPS(FPS)
+    deixar_o_mac_encerrar()
     rl.GuiSetStyle(.DEFAULT, i32(rl.GuiDefaultProperty.TEXT_SIZE), TAMANHO_FONTE_BOTAO)
 
     if !carregar_fontes() {
@@ -145,31 +199,25 @@ main :: proc() {
     }
     defer encerrar_ponto(&ponto)
 
-    for !rl.WindowShouldClose() {
-        data_atual: Data
-        data_atual = get_data_atual()
+    bandeja: Bandeja
+    criar_bandeja(&bandeja)
 
-        // No meio de uma edição, a virada espera o OK ou o Cancelar para não
-        // salvar a edição de ontem no arquivo de hoje.
-        if data_atual != ponto.hoje && !ponto.edicao.ativa {
-            virar_o_dia(&ponto, data_atual)
+    for {
+        // Fechar a janela só esconde o app: o Ponto continua na barra de menus.
+        if rl.WindowShouldClose() {
+            esconder_app()
         }
 
-        atualizar_lembretes(&ponto)
-
-        rl.BeginDrawing()
-        rl.ClearBackground(COR_FUNDO)
-
-        if ponto.tela_de_configuracao.aberta {
-            desenhar_configuracao(&ponto)
-        } else {
-            desenhar_tela_principal(&ponto)
+        if atender_item_da_bandeja(&ponto, pegar_item_pedido()) {
+            break
         }
 
-        rl.EndDrawing()
+        // Escondido, ninguém vê a tela: basta acordar o suficiente para o
+        // menu da bandeja abrir sem demora.
+        rl.SetTargetFPS(FPS_ESCONDIDO if app_escondido() else FPS)
 
-        // Os textos da tela usam a memória temporária; sem liberar a cada
-        // quadro, ela cresce 60 vezes por segundo até fechar a janela.
-        free_all(context.temp_allocator)
+        atualizar_ponto(&ponto)
+        atualizar_bandeja(&bandeja, resumo_da_bandeja(&ponto, get_hora_atual()))
+        desenhar_quadro(&ponto)
     }
 }

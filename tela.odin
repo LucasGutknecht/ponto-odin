@@ -167,47 +167,20 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
     }
 }
 
-desenhar_botoes :: proc(jornada: ^Jornada) -> (houve_acao: bool) {
+desenhar_botoes :: proc(estado: Estado) -> (acao: Acao_Da_Jornada, clicou: bool) {
+
+    acoes_do_estado := ACOES_DO_ESTADO
+    nomes_das_acoes := NOMES_DAS_ACOES
 
     botao: rl.Rectangle
     botao = PRIMEIRO_BOTAO
 
-    switch jornada.estado {
-    case .Nao_Iniciada:
-        if rl.GuiButton(botao, "Iniciar jornada") {
-            iniciar_jornada(jornada)
-            houve_acao = true
-        }
-
-    case .Trabalhando:
-        if rl.GuiButton(botao, "Almoço") {
-            iniciar_pausa(jornada, .Almoco)
-            houve_acao = true
+    for acao_do_botao in acoes_do_estado[estado] {
+        if rl.GuiButton(botao, nomes_das_acoes[acao_do_botao]) {
+            return acao_do_botao, true
         }
 
         botao.x += LARGURA_BOTAO + ESPACO_BOTAO
-        if rl.GuiButton(botao, "Parada") {
-            iniciar_pausa(jornada, .Parada)
-            houve_acao = true
-        }
-
-        botao.x += LARGURA_BOTAO + ESPACO_BOTAO
-        if rl.GuiButton(botao, "Encerrar jornada") {
-            encerrar_jornada(jornada)
-            houve_acao = true
-        }
-
-    case .Em_Pausa:
-        if rl.GuiButton(botao, "Voltar ao trabalho") {
-            terminar_pausa(jornada)
-            houve_acao = true
-        }
-
-    case .Encerrada:
-        if rl.GuiButton(botao, "Reabrir jornada") {
-            reabrir_jornada(jornada)
-            houve_acao = true
-        }
     }
 
     return
@@ -294,13 +267,8 @@ desenhar_dia :: proc(ponto: ^Ponto) {
         return
     }
 
-    if desenhar_botoes(jornada) {
-        salvar_jornada(jornada^, caminho_do_dia(ponto.pasta, ponto.hoje))
-        marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
-
-        if ponto.primeiro_dia == (Data{}) {
-            ponto.primeiro_dia = ponto.hoje
-        }
+    if acao, clicou := desenhar_botoes(jornada.estado); clicou {
+        registrar_acao_de_hoje(ponto, acao)
     }
 }
 
