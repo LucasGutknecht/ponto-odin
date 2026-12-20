@@ -6,22 +6,22 @@ import "core:time"
 import "core:time/datetime"
 
 SEGUNDOS_POR_MINUTO :: 60
-SEGUNDOS_POR_HORA :: 60 * SEGUNDOS_POR_MINUTO
+MINUTOS_POR_HORA :: 60
+SEGUNDOS_POR_HORA :: MINUTOS_POR_HORA * SEGUNDOS_POR_MINUTO
 
-CARGA_POR_DIA_DA_SEMANA :: [time.Weekday]int{
-    .Sunday    = 0,
-    .Monday    = 8 * SEGUNDOS_POR_HORA,
-    .Tuesday   = 8 * SEGUNDOS_POR_HORA,
-    .Wednesday = 8 * SEGUNDOS_POR_HORA,
-    .Thursday  = 8 * SEGUNDOS_POR_HORA,
-    .Friday    = 8 * SEGUNDOS_POR_HORA,
-    .Saturday  = 0,
-}
-
-// Só os feriados nacionais de data fixa; os móveis (Sexta-feira Santa,
-// Corpus Christi) mudam de dia a cada ano.
+// Feriados nacionais de data fixa.
 FERIADOS_FIXOS :: [?]Dia_Do_Ano{
     {1, 1}, {4, 21}, {5, 1}, {9, 7}, {10, 12}, {11, 2}, {11, 15}, {11, 20}, {12, 25},
+}
+
+// Os móveis, em dias contados a partir da Páscoa. Carnaval e Corpus Christi
+// são ponto facultativo; por isso todos juntos podem ser desligados na
+// configuração.
+FERIADOS_MOVEIS :: [?]int{
+    -48, // Carnaval, segunda
+    -47, // Carnaval, terça
+    -2,  // Sexta-feira Santa
+    60,  // Corpus Christi
 }
 
 Hora :: struct {
@@ -97,7 +97,7 @@ data_como_numero :: proc(d: Data) -> int {
     return d.ano * 10000 + d.mes * 100 + d.dia
 }
 
-eh_feriado :: proc(d: Data) -> bool {
+eh_feriado_fixo :: proc(d: Data) -> bool {
 
     for feriado in FERIADOS_FIXOS {
         if feriado.mes == d.mes && feriado.dia == d.dia {
@@ -112,14 +112,59 @@ dia_da_semana :: proc(d: Data) -> time.Weekday {
     return time.weekday(time.datetime_to_time(d.ano, d.mes, d.dia, 0, 0, 0))
 }
 
-carga_do_dia :: proc(d: Data) -> int {
+// Algoritmo anônimo gregoriano (Meeus/Jones/Butcher); as letras seguem a
+// notação dele, por isso não têm nomes.
+pascoa :: proc(ano: int) -> Data {
 
-    if eh_feriado(d) {
+    a := ano % 19
+    b := ano / 100
+    c := ano % 100
+    d := b / 4
+    e := b % 4
+    f := (b + 8) / 25
+    g := (b - f + 1) / 3
+    h := (19 * a + b - d - g + 15) % 30
+    i := c / 4
+    k := c % 4
+    l := (32 + 2 * e + 2 * i - h - k) % 7
+    m := (a + 11 * h + 22 * l) / 451
+
+    return Data{ano, (h + l - 7 * m + 114) / 31, (h + l - 7 * m + 114) % 31 + 1}
+}
+
+somar_dias :: proc(d: Data, dias: int) -> Data {
+
+    resultado, erro := datetime.add_days_to_date(datetime.Date{i64(d.ano), i8(d.mes), i8(d.dia)}, i64(dias))
+    fmt.assertf(erro == nil, "data invalida: %v + %d dias", d, dias)
+
+    return Data{int(resultado.year), int(resultado.month), int(resultado.day)}
+}
+
+eh_feriado_movel :: proc(d: Data) -> bool {
+
+    domingo_de_pascoa: Data
+    domingo_de_pascoa = pascoa(d.ano)
+
+    for dias in FERIADOS_MOVEIS {
+        if somar_dias(domingo_de_pascoa, dias) == d {
+            return true
+        }
+    }
+
+    return false
+}
+
+carga_do_dia :: proc(d: Data, config: Configuracao) -> int {
+
+    if eh_feriado_fixo(d) {
         return 0
     }
 
-    cargas := CARGA_POR_DIA_DA_SEMANA
-    return cargas[dia_da_semana(d)]
+    if config.feriados_moveis && eh_feriado_movel(d) {
+        return 0
+    }
+
+    return config.carga_em_minutos[int(dia_da_semana(d))] * SEGUNDOS_POR_MINUTO
 }
 
 saldo_texto :: proc(segundos: int) -> string {

@@ -32,6 +32,7 @@ ponto_de_teste :: proc(pasta: string, dia_visto: Data) -> Ponto {
         hoje = HOJE_DE_TESTE,
         dia_visto = dia_visto,
         calendario = Calendario{ano = 2026, mes = 12},
+        configuracao = CONFIGURACAO_PADRAO,
     }
 }
 
@@ -219,11 +220,11 @@ soma_as_horas_do_mes :: proc(t: ^testing.T) {
 
 @(test)
 carga_depende_do_dia_da_semana_e_dos_feriados :: proc(t: ^testing.T) {
-    testing.expect_value(t, carga_do_dia(Data{2026, 12, 21}), 8 * SEGUNDOS_POR_HORA)  // segunda
-    testing.expect_value(t, carga_do_dia(Data{2026, 12, 19}), 0)                      // sábado
-    testing.expect_value(t, carga_do_dia(Data{2026, 12, 20}), 0)                      // domingo
-    testing.expect_value(t, carga_do_dia(Data{2026, 12, 25}), 0)                      // Natal, sexta
-    testing.expect_value(t, carga_do_dia(Data{2027, 4, 21}), 0)                       // Tiradentes, quarta
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 21}, CONFIGURACAO_PADRAO), 8 * SEGUNDOS_POR_HORA)  // segunda
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 19}, CONFIGURACAO_PADRAO), 0)                      // sábado
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 20}, CONFIGURACAO_PADRAO), 0)                      // domingo
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 25}, CONFIGURACAO_PADRAO), 0)                      // Natal, sexta
+    testing.expect_value(t, carga_do_dia(Data{2027, 4, 21}, CONFIGURACAO_PADRAO), 0)                       // Tiradentes, quarta
 }
 
 @(test)
@@ -574,6 +575,14 @@ salva_o_relatorio_na_pasta_escolhida :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(string(conteudo), "18/12/2026;Sexta;08:00:00"))
 }
 
+regras_de_teste :: proc(carga: int) -> Regras_Dos_Lembretes {
+    return Regras_Dos_Lembretes{
+        ligados = {.Almoco_Longo, .Jornada_Completa},
+        carga = carga,
+        limite_almoco = SEGUNDOS_POR_HORA,
+    }
+}
+
 @(test)
 lembra_do_almoco_longo :: proc(t: ^testing.T) {
 
@@ -583,17 +592,17 @@ lembra_do_almoco_longo :: proc(t: ^testing.T) {
 
     oito_horas :: 8 * SEGUNDOS_POR_HORA
 
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{12, 59, 59}, oito_horas), bit_set[Lembrete]{})
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{13, 0, 0}, oito_horas), bit_set[Lembrete]{.Almoco_Longo})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{12, 59, 59}, regras_de_teste(oito_horas)), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{13, 0, 0}, regras_de_teste(oito_horas)), bit_set[Lembrete]{.Almoco_Longo})
 
     // Parada longa não é almoço.
     jornada.pausas[0].tipo = .Parada
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{14, 0, 0}, oito_horas), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{14, 0, 0}, regras_de_teste(oito_horas)), bit_set[Lembrete]{})
 
     // Almoço que já acabou também não lembra mais.
     jornada.pausas[0] = Pausa{tipo = .Almoco, inicio = Hora{12, 0, 0}, fim = Hora{13, 30, 0}, terminada = true}
     jornada.estado = .Trabalhando
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{14, 0, 0}, oito_horas), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{14, 0, 0}, regras_de_teste(oito_horas)), bit_set[Lembrete]{})
 }
 
 @(test)
@@ -604,22 +613,22 @@ lembra_quando_completa_as_horas :: proc(t: ^testing.T) {
 
     oito_horas :: 8 * SEGUNDOS_POR_HORA
 
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{15, 59, 59}, oito_horas), bit_set[Lembrete]{})
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 0, 0}, oito_horas), bit_set[Lembrete]{.Jornada_Completa})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{15, 59, 59}, regras_de_teste(oito_horas)), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 0, 0}, regras_de_teste(oito_horas)), bit_set[Lembrete]{.Jornada_Completa})
 
     // Na folga não há horas a completar.
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 0, 0}, 0), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 0, 0}, regras_de_teste(0)), bit_set[Lembrete]{})
 
     // Uma parada depois das 8h não tira o lembrete, senão ele avisaria de novo
     // na volta.
     append(&jornada.pausas, Pausa{tipo = .Parada, inicio = Hora{16, 30, 0}})
     jornada.estado = .Em_Pausa
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 40, 0}, oito_horas), bit_set[Lembrete]{.Jornada_Completa})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{16, 40, 0}, regras_de_teste(oito_horas)), bit_set[Lembrete]{.Jornada_Completa})
 
     jornada.pausas[0] = Pausa{tipo = .Parada, inicio = Hora{16, 30, 0}, fim = Hora{16, 40, 0}, terminada = true}
     jornada.estado = .Encerrada
     jornada.saida = Hora{17, 0, 0}
-    testing.expect_value(t, lembretes_de_agora(jornada, Hora{17, 0, 0}, oito_horas), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{17, 0, 0}, regras_de_teste(oito_horas)), bit_set[Lembrete]{})
 }
 
 salvar_dia_marcado :: proc(pasta: string, data: Data, abono: Abono) {
@@ -630,10 +639,10 @@ salvar_dia_marcado :: proc(pasta: string, data: Data, abono: Abono) {
 abono_muda_a_carga_do_dia :: proc(t: ^testing.T) {
     segunda :: Data{2026, 12, 14}
 
-    testing.expect_value(t, carga_com_abono(segunda, .Nenhum), 8 * SEGUNDOS_POR_HORA)
-    testing.expect_value(t, carga_com_abono(segunda, .Ferias), 0)
-    testing.expect_value(t, carga_com_abono(segunda, .Atestado), 0)
-    testing.expect_value(t, carga_com_abono(segunda, .Folga_Compensada), 8 * SEGUNDOS_POR_HORA)
+    testing.expect_value(t, carga_com_abono(segunda, .Nenhum, CONFIGURACAO_PADRAO), 8 * SEGUNDOS_POR_HORA)
+    testing.expect_value(t, carga_com_abono(segunda, .Ferias, CONFIGURACAO_PADRAO), 0)
+    testing.expect_value(t, carga_com_abono(segunda, .Atestado, CONFIGURACAO_PADRAO), 0)
+    testing.expect_value(t, carga_com_abono(segunda, .Folga_Compensada, CONFIGURACAO_PADRAO), 8 * SEGUNDOS_POR_HORA)
 }
 
 @(test)
@@ -757,4 +766,161 @@ virada_carrega_o_dia_ja_marcado :: proc(t: ^testing.T) {
 
     virar_o_dia(&ponto, Data{2026, 12, 21})
     testing.expect_value(t, ponto.jornada_hoje.abono, Abono.Ferias)
+}
+
+@(test)
+calcula_a_pascoa :: proc(t: ^testing.T) {
+    testing.expect_value(t, pascoa(2000), Data{2000, 4, 23})
+    testing.expect_value(t, pascoa(2019), Data{2019, 4, 21})
+    testing.expect_value(t, pascoa(2024), Data{2024, 3, 31})
+    testing.expect_value(t, pascoa(2025), Data{2025, 4, 20})
+    testing.expect_value(t, pascoa(2026), Data{2026, 4, 5})
+    testing.expect_value(t, pascoa(2027), Data{2027, 3, 28})
+}
+
+@(test)
+feriados_moveis_podem_ser_desligados :: proc(t: ^testing.T) {
+
+    ligados := CONFIGURACAO_PADRAO
+    desligados := CONFIGURACAO_PADRAO
+    desligados.feriados_moveis = false
+
+    // 2026: Carnaval 16 e 17/02, Sexta-feira Santa 03/04, Corpus Christi 04/06.
+    for d in ([]Data{{2026, 2, 16}, {2026, 2, 17}, {2026, 4, 3}, {2026, 6, 4}}) {
+        testing.expect_value(t, carga_do_dia(d, ligados), 0)
+        testing.expect_value(t, carga_do_dia(d, desligados), 8 * SEGUNDOS_POR_HORA)
+    }
+
+    // Quarta de Cinzas e o dia seguinte ao Corpus Christi são dias normais.
+    testing.expect_value(t, carga_do_dia(Data{2026, 2, 18}, ligados), 8 * SEGUNDOS_POR_HORA)
+    testing.expect_value(t, carga_do_dia(Data{2026, 6, 5}, ligados), 8 * SEGUNDOS_POR_HORA)
+}
+
+@(test)
+carga_vem_da_configuracao :: proc(t: ^testing.T) {
+
+    config := CONFIGURACAO_PADRAO
+    config.carga_em_minutos[int(time.Weekday.Friday)] = 6 * MINUTOS_POR_HORA
+    config.carga_em_minutos[int(time.Weekday.Saturday)] = 4 * MINUTOS_POR_HORA + 30
+
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 18}, config), 6 * SEGUNDOS_POR_HORA)              // sexta
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 19}, config), 4 * SEGUNDOS_POR_HORA + 30 * 60)    // sábado
+    testing.expect_value(t, carga_do_dia(Data{2026, 12, 21}, config), 8 * SEGUNDOS_POR_HORA)              // segunda
+}
+
+@(test)
+carrega_e_salva_a_configuracao :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    // Sem arquivo, vale o padrão.
+    config, ok := carregar_configuracao(pasta)
+    testing.expect(t, ok)
+    testing.expect_value(t, config, CONFIGURACAO_PADRAO)
+
+    config.feriados_moveis = false
+    config.limite_almoco_em_minutos = 90
+    config.carga_em_minutos[int(time.Weekday.Friday)] = 6 * MINUTOS_POR_HORA
+    salvar_configuracao(config, pasta)
+
+    lida, lida_ok := carregar_configuracao(pasta)
+    testing.expect(t, lida_ok)
+    testing.expect_value(t, lida, config)
+
+    // Arquivo com só parte dos campos: o resto fica com o padrão.
+    parcial := `{"limite_almoco_em_minutos": 45}`
+    testing.expect_value(t, os.write_entire_file(caminho_da_configuracao(pasta), transmute([]byte)parcial), nil)
+
+    lida, lida_ok = carregar_configuracao(pasta)
+    testing.expect(t, lida_ok)
+    testing.expect_value(t, lida.limite_almoco_em_minutos, 45)
+    testing.expect_value(t, lida.carga_em_minutos, CONFIGURACAO_PADRAO.carga_em_minutos)
+    testing.expect(t, lida.feriados_moveis)
+
+    // Valor impossível não é aceito.
+    invalida := `{"limite_almoco_em_minutos": -5}`
+    testing.expect_value(t, os.write_entire_file(caminho_da_configuracao(pasta), transmute([]byte)invalida), nil)
+
+    _, lida_ok = carregar_configuracao(pasta)
+    testing.expect(t, !lida_ok)
+}
+
+@(test)
+liga_e_desliga_abrir_ao_iniciar :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    // A pasta LaunchAgents pode ainda não existir.
+    caminho := fmt.tprintf("%s/Library/LaunchAgents/%s.plist", pasta, IDENTIFICADOR_DO_APP)
+
+    ligar_abrir_ao_iniciar(caminho)
+
+    conteudo, erro := os.read_entire_file(caminho, context.temp_allocator)
+    testing.expect_value(t, erro, nil)
+    testing.expect(t, strings.contains(string(conteudo), "<string>/Applications/Ponto.app</string>"))
+    testing.expect(t, strings.contains(string(conteudo), "<key>RunAtLoad</key>"))
+
+    desligar_abrir_ao_iniciar(caminho)
+    testing.expect(t, !os.exists(caminho))
+
+    // Desligar de novo, sem o arquivo, não é erro.
+    desligar_abrir_ao_iniciar(caminho)
+}
+
+@(test)
+lembretes_seguem_a_configuracao :: proc(t: ^testing.T) {
+
+    jornada := Jornada{estado = .Em_Pausa, entrada = Hora{8, 0, 0}}
+    defer limpar_jornada(&jornada)
+    append(&jornada.pausas, Pausa{tipo = .Almoco, inicio = Hora{12, 0, 0}})
+
+    regras := regras_de_teste(8 * SEGUNDOS_POR_HORA)
+    regras.limite_almoco = 90 * SEGUNDOS_POR_MINUTO
+
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{13, 29, 0}, regras), bit_set[Lembrete]{})
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{13, 30, 0}, regras), bit_set[Lembrete]{.Almoco_Longo})
+
+    regras.ligados = {.Jornada_Completa}
+    testing.expect_value(t, lembretes_de_agora(jornada, Hora{13, 30, 0}, regras), bit_set[Lembrete]{})
+
+    config := CONFIGURACAO_PADRAO
+    config.limite_almoco_em_minutos = 90
+    testing.expect_value(t, texto_do_lembrete(.Almoco_Longo, config), "O almoço já passou de 90 minutos.")
+
+    // As regras de hoje saem da configuração.
+    ponto := ponto_de_teste("", HOJE_DE_TESTE)
+    ponto.configuracao.lembrar_horas_completas = false
+    testing.expect_value(t, regras_de_hoje(&ponto).ligados, bit_set[Lembrete]{.Almoco_Longo})
+}
+
+@(test)
+salvar_a_configuracao_refaz_o_mes :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_encerrado(pasta, Data{2026, 12, 18}, Hora{16, 0, 0})  // sexta, 7h
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    ponto.agente_de_login = fmt.tprintf("%s/agente.plist", pasta)
+    marcar_dias_com_registro(&ponto.calendario, pasta)
+    somar_horas_do_mes(&ponto)
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -SEGUNDOS_POR_HORA)
+
+    // Sexta passa a ter 6h: as mesmas 7h viram +1h.
+    abrir_configuracao(&ponto)
+    ponto.tela_de_configuracao.copia.carga_em_minutos[int(time.Weekday.Friday)] = 6 * MINUTOS_POR_HORA
+    salvar_tela_de_configuracao(&ponto)
+
+    testing.expect(t, !ponto.tela_de_configuracao.aberta)
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, SEGUNDOS_POR_HORA)
+
+    lida, ok := carregar_configuracao(pasta)
+    testing.expect(t, ok)
+    testing.expect_value(t, lida.carga_em_minutos[int(time.Weekday.Friday)], 6 * MINUTOS_POR_HORA)
+
+    // Abrir ao iniciar ficou desligado: nenhum agente gravado.
+    testing.expect(t, !os.exists(ponto.agente_de_login))
 }

@@ -24,13 +24,13 @@ Abono :: enum {
     Folga_Compensada,
 }
 
-carga_com_abono :: proc(d: Data, abono: Abono) -> int {
+carga_com_abono :: proc(d: Data, abono: Abono, config: Configuracao) -> int {
 
     if abono == .Ferias || abono == .Atestado {
         return 0
     }
 
-    return carga_do_dia(d)
+    return carga_do_dia(d, config)
 }
 
 // Marcar um dia só faz sentido a partir do primeiro dia registrado: antes

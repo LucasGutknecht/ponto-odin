@@ -4,26 +4,23 @@ import "core:fmt"
 import "core:os"
 import "core:time"
 
-// O almoço que passa disso vira lembrete e fica em vermelho na tela.
-LIMITE_ALMOCO :: 1 * SEGUNDOS_POR_HORA
-
 // Se o osascript emperrar, a tela não pode ficar travada esperando por ele.
 ESPERA_DO_LEMBRETE :: 2 * time.Second
 SOM_DO_LEMBRETE :: "Glass"
-
-// Os textos vão dentro de um script AppleScript entre aspas; por isso não
-// podem ter aspas.
-TEXTOS_DOS_LEMBRETES :: [Lembrete]string{
-    .Almoco_Longo     = "O almoço já passou de 1 hora.",
-    .Jornada_Completa = "Você completou as horas do dia.",
-}
 
 Lembrete :: enum {
     Almoco_Longo,
     Jornada_Completa,
 }
 
-almoco_passou_do_limite :: proc(jornada: Jornada, agora: Hora) -> bool {
+Regras_Dos_Lembretes :: struct {
+    ligados: bit_set[Lembrete],
+    carga: int,
+    limite_almoco: int,
+}
+
+// O almoço que passa do limite vira lembrete e fica em vermelho na tela.
+almoco_passou_do_limite :: proc(jornada: Jornada, agora: Hora, limite: int) -> bool {
 
     if jornada.estado != .Em_Pausa || len(jornada.pausas) == 0 {
         return false
@@ -36,7 +33,7 @@ almoco_passou_do_limite :: proc(jornada: Jornada, agora: Hora) -> bool {
         return false
     }
 
-    return em_segundos(agora) - em_segundos(pausa.inicio) >= LIMITE_ALMOCO
+    return em_segundos(agora) - em_segundos(pausa.inicio) >= limite
 }
 
 // Continua valendo nas pausas depois de completar as horas, para não avisar de
@@ -50,19 +47,55 @@ completou_as_horas :: proc(jornada: Jornada, agora: Hora, carga: int) -> bool {
     return segundos_trabalhados(jornada, agora) >= carga
 }
 
-lembretes_de_agora :: proc(jornada: Jornada, agora: Hora, carga: int) -> bit_set[Lembrete] {
+lembretes_de_agora :: proc(jornada: Jornada, agora: Hora, regras: Regras_Dos_Lembretes) -> bit_set[Lembrete] {
 
     lembretes: bit_set[Lembrete]
 
-    if almoco_passou_do_limite(jornada, agora) {
+    if almoco_passou_do_limite(jornada, agora, regras.limite_almoco) {
         lembretes += {.Almoco_Longo}
     }
 
-    if completou_as_horas(jornada, agora, carga) {
+    if completou_as_horas(jornada, agora, regras.carga) {
         lembretes += {.Jornada_Completa}
     }
 
-    return lembretes
+    return lembretes & regras.ligados
+}
+
+regras_de_hoje :: proc(ponto: ^Ponto) -> Regras_Dos_Lembretes {
+
+    config: Configuracao
+    config = ponto.configuracao
+
+    regras: Regras_Dos_Lembretes
+    regras = Regras_Dos_Lembretes{
+        carga = carga_com_abono(ponto.hoje, ponto.jornada_hoje.abono, config),
+        limite_almoco = config.limite_almoco_em_minutos * SEGUNDOS_POR_MINUTO,
+    }
+
+    if config.lembrar_almoco_longo {
+        regras.ligados += {.Almoco_Longo}
+    }
+
+    if config.lembrar_horas_completas {
+        regras.ligados += {.Jornada_Completa}
+    }
+
+    return regras
+}
+
+// Os textos vão dentro de um script AppleScript entre aspas; por isso não
+// podem ter aspas.
+texto_do_lembrete :: proc(lembrete: Lembrete, config: Configuracao) -> string {
+
+    switch lembrete {
+    case .Almoco_Longo:
+        return fmt.tprintf("O almoço já passou de %d minutos.", config.limite_almoco_em_minutos)
+    case .Jornada_Completa:
+        return "Você completou as horas do dia."
+    }
+
+    return ""
 }
 
 // Notificação do macOS, que aparece mesmo com a janela atrás de outras.
@@ -95,12 +128,10 @@ mostrar_notificacao :: proc(texto: string) {
 atualizar_lembretes :: proc(ponto: ^Ponto) {
 
     ativos: bit_set[Lembrete]
-    ativos = lembretes_de_agora(ponto.jornada_hoje, get_hora_atual(), carga_com_abono(ponto.hoje, ponto.jornada_hoje.abono))
-
-    textos := TEXTOS_DOS_LEMBRETES
+    ativos = lembretes_de_agora(ponto.jornada_hoje, get_hora_atual(), regras_de_hoje(ponto))
 
     for lembrete in ativos - ponto.lembretes_ativos {
-        mostrar_notificacao(textos[lembrete])
+        mostrar_notificacao(texto_do_lembrete(lembrete, ponto.configuracao))
     }
 
     ponto.lembretes_ativos = ativos

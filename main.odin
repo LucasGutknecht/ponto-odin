@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:os"
 import rl "vendor:raylib"
 
-WIDTH :: 760
+WIDTH :: 800
 HEIGHT :: 440
 TITLE :: "Ponto"
 NOME_PASTA :: "Ponto"
@@ -17,6 +17,11 @@ Ponto :: struct {
     jornada_hoje, jornada_vista: Jornada,
     calendario: Calendario,
     edicao: Edicao,
+    configuracao: Configuracao,
+    tela_de_configuracao: Tela_De_Configuracao,
+
+    // Onde fica o LaunchAgent de "Abrir ao iniciar o Mac".
+    agente_de_login: string,
 
     // A partir dele o dia útil sem registro conta como falta; Data{} enquanto
     // nenhum dia foi salvo.
@@ -33,6 +38,14 @@ Ponto :: struct {
 
 iniciar_ponto :: proc(ponto: ^Ponto) -> bool {
 
+    pasta_pessoal, erro_pessoal := os.user_home_dir(context.temp_allocator)
+    if erro_pessoal != nil {
+        fmt.eprintln("Erro ao achar a pasta pessoal do usuario -", erro_pessoal)
+        return false
+    }
+
+    ponto.agente_de_login = fmt.aprintf("%s/Library/LaunchAgents/%s.plist", pasta_pessoal, IDENTIFICADOR_DO_APP)
+
     dados_do_usuario, erro := os.user_data_dir(context.allocator)
     if erro != nil {
         fmt.eprintln("Erro ao achar a pasta de dados do usuario -", erro)
@@ -45,6 +58,12 @@ iniciar_ponto :: proc(ponto: ^Ponto) -> bool {
     erro = os.make_directory_all(ponto.pasta)
     if erro != nil {
         fmt.eprintln("Erro ao criar a pasta", ponto.pasta, "-", erro)
+        return false
+    }
+
+    ok: bool
+    ponto.configuracao, ok = carregar_configuracao(ponto.pasta)
+    if !ok {
         return false
     }
 
@@ -72,6 +91,27 @@ encerrar_ponto :: proc(ponto: ^Ponto) {
     limpar_jornada(&ponto.jornada_vista)
     limpar_jornada(&ponto.edicao.copia)
     delete(ponto.pasta)
+    delete(ponto.agente_de_login)
+}
+
+desenhar_tela_principal :: proc(ponto: ^Ponto) {
+
+    desenhar_dia(ponto)
+
+    dia_clicado: int
+    dia_clicado = desenhar_calendario(ponto)
+
+    // Trocar de dia no meio de uma edição faria o OK salvar no dia errado.
+    if dia_clicado != 0 && !ponto.edicao.ativa {
+        abrir_dia(ponto, dia_clicado)
+    }
+
+    desenhar_resumo_do_mes(ponto)
+
+    if !ponto.edicao.ativa {
+        desenhar_botao_relatorio(ponto)
+        desenhar_botao_configuracao(ponto)
+    }
 }
 
 main :: proc() {
@@ -108,20 +148,10 @@ main :: proc() {
         rl.BeginDrawing()
         rl.ClearBackground(COR_FUNDO)
 
-        desenhar_dia(&ponto)
-
-        dia_clicado: int
-        dia_clicado = desenhar_calendario(&ponto)
-
-        // Trocar de dia no meio de uma edição faria o OK salvar no dia errado.
-        if dia_clicado != 0 && !ponto.edicao.ativa {
-            abrir_dia(&ponto, dia_clicado)
-        }
-
-        desenhar_resumo_do_mes(&ponto)
-
-        if !ponto.edicao.ativa {
-            desenhar_botao_relatorio(&ponto)
+        if ponto.tela_de_configuracao.aberta {
+            desenhar_configuracao(&ponto)
+        } else {
+            desenhar_tela_principal(&ponto)
         }
 
         rl.EndDrawing()

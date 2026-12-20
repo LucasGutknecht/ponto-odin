@@ -42,7 +42,7 @@ dias_do_relatorio :: proc(ponto: ^Ponto) -> [dynamic]Dia_Do_Relatorio {
     for dia in 1..=dias_no_mes(ponto.calendario.ano, ponto.calendario.mes) {
         item: Dia_Do_Relatorio
         item = Dia_Do_Relatorio{data = Data{ponto.calendario.ano, ponto.calendario.mes, dia}}
-        item.carga = carga_do_dia(item.data)
+        item.carga = carga_do_dia(item.data, ponto.configuracao)
         item.eh_hoje = item.data == ponto.hoje
 
         if data_como_numero(item.data) > data_como_numero(ponto.hoje) {
@@ -61,7 +61,7 @@ dias_do_relatorio :: proc(ponto: ^Ponto) -> [dynamic]Dia_Do_Relatorio {
             continue
         }
 
-        item.carga = carga_com_abono(item.data, item.jornada.abono)
+        item.carga = carga_com_abono(item.data, item.jornada.abono, ponto.configuracao)
 
         if item.eh_hoje {
             agora: Hora

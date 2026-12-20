@@ -70,7 +70,7 @@ eh_falta :: proc(ponto: ^Ponto, d: Data) -> bool {
         return false
     }
 
-    return carga_do_dia(d) > 0
+    return carga_do_dia(d, ponto.configuracao) > 0
 }
 
 somar_horas_do_mes :: proc(ponto: ^Ponto) {
@@ -94,7 +94,7 @@ somar_horas_do_mes :: proc(ponto: ^Ponto) {
 
         if !calendario.dias_com_registro[dia] {
             if eh_falta(ponto, data) {
-                calendario.saldo_dias_anteriores -= carga_do_dia(data)
+                calendario.saldo_dias_anteriores -= carga_do_dia(data, ponto.configuracao)
             }
             continue
         }
@@ -105,7 +105,7 @@ somar_horas_do_mes :: proc(ponto: ^Ponto) {
         }
 
         carga: int
-        carga = carga_com_abono(data, jornada.abono)
+        carga = carga_com_abono(data, jornada.abono, ponto.configuracao)
 
         trabalhados: int
         trabalhados = segundos_trabalhados(jornada, ultima_marcacao(jornada))
@@ -306,7 +306,7 @@ desenhar_resumo_do_mes :: proc(ponto: ^Ponto) {
         trabalhadas_hoje = segundos_trabalhados(ponto.jornada_hoje, agora)
 
         carga_de_hoje: int
-        carga_de_hoje = carga_com_abono(ponto.hoje, ponto.jornada_hoje.abono)
+        carga_de_hoje = carga_com_abono(ponto.hoje, ponto.jornada_hoje.abono, ponto.configuracao)
 
         trabalhadas += trabalhadas_hoje
         extras += horas_extras(trabalhadas_hoje, carga_de_hoje)

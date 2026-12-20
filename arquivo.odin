@@ -18,8 +18,6 @@ caminho_do_dia :: proc(pasta: string, d: Data) -> string {
                        EXTENSAO_ARQUIVO)
 }
 
-// Grava num arquivo temporário e só depois troca pelo definitivo, para que uma
-// queda no meio da gravação não corrompa o dia já salvo.
 salvar_jornada :: proc(jornada: Jornada, caminho: string) {
 
     dados, erro_json := json.marshal(jornada,
@@ -30,19 +28,29 @@ salvar_jornada :: proc(jornada: Jornada, caminho: string) {
         return
     }
 
+    gravar_arquivo(caminho, dados)
+}
+
+// Grava num arquivo temporário e renomeia por cima do original: se a luz cair
+// no meio, o arquivo antigo continua inteiro.
+gravar_arquivo :: proc(caminho: string, dados: []byte) -> bool {
+
     temporario: string
     temporario = fmt.tprintf("%s.tmp", caminho)
 
     erro := os.write_entire_file(temporario, dados)
     if erro != nil {
         fmt.eprintln("Erro ao gravar", temporario, "-", erro)
-        return
+        return false
     }
 
     erro = os.rename(temporario, caminho)
     if erro != nil {
         fmt.eprintln("Erro ao renomear", temporario, "para", caminho, "-", erro)
+        return false
     }
+
+    return true
 }
 
 carregar_jornada :: proc(caminho: string, jornada: ^Jornada) -> bool {

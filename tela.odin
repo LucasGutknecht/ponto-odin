@@ -41,6 +41,7 @@ Visao_Jornada :: struct {
     titulo: cstring,
     agora: Hora,
     carga: int,
+    limite_almoco: int,
     marca_destacada: int,
     cor_destaque: rl.Color,
 }
@@ -149,7 +150,7 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
         cor = cor_da_linha(visao, marca, ultima_marca)
 
         // A pausa aberta é sempre a última, a que almoco_passou_do_limite olha.
-        if cor == rl.BLACK && !pausa.terminada && almoco_passou_do_limite(jornada, visao.agora) {
+        if cor == rl.BLACK && !pausa.terminada && almoco_passou_do_limite(jornada, visao.agora, visao.limite_almoco) {
             cor = rl.RED
         }
 
@@ -242,7 +243,8 @@ montar_visao :: proc(ponto: ^Ponto) -> Visao_Jornada {
 
     visao: Visao_Jornada
     visao = Visao_Jornada{
-        carga = carga_com_abono(ponto.dia_visto, jornada.abono),
+        carga = carga_com_abono(ponto.dia_visto, jornada.abono, ponto.configuracao),
+        limite_almoco = ponto.configuracao.limite_almoco_em_minutos * SEGUNDOS_POR_MINUTO,
         marca_destacada = SEM_DESTAQUE,
         cor_destaque = rl.BLUE,
     }
