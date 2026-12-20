@@ -1,7 +1,5 @@
 package main
 
-import "core:fmt"
-import "core:os"
 import rl "vendor:raylib"
 
 // Os itens do seletor seguem a ordem do enum Abono.
@@ -60,11 +58,8 @@ marcar_abono :: proc(ponto: ^Ponto, abono: Abono) {
 
     if abono != .Nenhum {
         salvar_jornada(jornada^, caminho)
-    } else if os.exists(caminho) {
-        erro := os.remove(caminho)
-        if erro != nil {
-            fmt.eprintln("Erro ao apagar", caminho, "-", erro)
-        }
+    } else {
+        apagar_arquivo(caminho)
     }
 
     if ponto.primeiro_dia == (Data{}) {

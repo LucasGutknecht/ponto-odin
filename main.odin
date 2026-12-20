@@ -96,6 +96,11 @@ encerrar_ponto :: proc(ponto: ^Ponto) {
 
 desenhar_tela_principal :: proc(ponto: ^Ponto) {
 
+    // Com a confirmação aberta, nenhum outro botão pode responder ao clique.
+    if ponto.edicao.confirmando_zerar {
+        rl.GuiLock()
+    }
+
     desenhar_dia(ponto)
 
     dia_clicado: int
@@ -111,6 +116,13 @@ desenhar_tela_principal :: proc(ponto: ^Ponto) {
     if !ponto.edicao.ativa {
         desenhar_botao_relatorio(ponto)
         desenhar_botao_configuracao(ponto)
+    }
+
+    rl.GuiUnlock()
+
+    // Por último, para ficar por cima de tudo.
+    if ponto.edicao.confirmando_zerar {
+        desenhar_confirmacao_de_zerar(ponto)
     }
 }
 

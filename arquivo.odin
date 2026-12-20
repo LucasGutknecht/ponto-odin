@@ -31,6 +31,22 @@ salvar_jornada :: proc(jornada: Jornada, caminho: string) {
     gravar_arquivo(caminho, dados)
 }
 
+// Não ter o arquivo já é o resultado esperado; só um erro de verdade falha.
+apagar_arquivo :: proc(caminho: string) -> bool {
+
+    if !os.exists(caminho) {
+        return true
+    }
+
+    erro := os.remove(caminho)
+    if erro != nil {
+        fmt.eprintln("Erro ao apagar", caminho, "-", erro)
+        return false
+    }
+
+    return true
+}
+
 // Grava num arquivo temporário e renomeia por cima do original: se a luz cair
 // no meio, o arquivo antigo continua inteiro.
 gravar_arquivo :: proc(caminho: string, dados: []byte) -> bool {

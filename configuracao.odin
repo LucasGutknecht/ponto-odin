@@ -175,15 +175,7 @@ ligar_abrir_ao_iniciar :: proc(caminho: string) {
 }
 
 desligar_abrir_ao_iniciar :: proc(caminho: string) {
-
-    if !os.exists(caminho) {
-        return
-    }
-
-    erro := os.remove(caminho)
-    if erro != nil {
-        fmt.eprintln("Erro ao apagar", caminho, "-", erro)
-    }
+    apagar_arquivo(caminho)
 }
 
 abrir_configuracao :: proc(ponto: ^Ponto) {

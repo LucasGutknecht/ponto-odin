@@ -924,3 +924,55 @@ salvar_a_configuracao_refaz_o_mes :: proc(t: ^testing.T) {
     // Abrir ao iniciar ficou desligado: nenhum agente gravado.
     testing.expect(t, !os.exists(ponto.agente_de_login))
 }
+
+@(test)
+zera_o_dia_de_hoje :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    defer liberar_ponto_de_teste(&ponto)
+
+    ponto.jornada_hoje = Jornada{estado = .Em_Pausa, entrada = Hora{8, 0, 0}}
+    append(&ponto.jornada_hoje.pausas, Pausa{tipo = .Almoco, inicio = Hora{12, 0, 0}})
+    salvar_jornada(ponto.jornada_hoje, caminho_do_dia(pasta, HOJE_DE_TESTE))
+
+    iniciar_edicao(&ponto)
+    ponto.edicao.confirmando_zerar = true
+    zerar_dia(&ponto)
+
+    testing.expect(t, !os.exists(caminho_do_dia(pasta, HOJE_DE_TESTE)))
+    testing.expect_value(t, ponto.jornada_hoje.estado, Estado.Nao_Iniciada)
+    testing.expect_value(t, len(ponto.jornada_hoje.pausas), 0)
+    testing.expect(t, !ponto.edicao.ativa)
+    testing.expect(t, !ponto.edicao.confirmando_zerar)
+    testing.expect(t, !ponto.calendario.dias_com_registro[HOJE_DE_TESTE.dia])
+}
+
+@(test)
+dia_passado_zerado_volta_a_ser_falta :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    quinta :: Data{2026, 12, 17}
+    salvar_dia_encerrado(pasta, quinta, Hora{17, 0, 0})  // 8h
+
+    ponto := ponto_de_teste(pasta, quinta)
+    defer liberar_ponto_de_teste(&ponto)
+    ponto.primeiro_dia = quinta
+    abrir_dia(&ponto, quinta.dia)
+    marcar_dias_com_registro(&ponto.calendario, pasta)
+    somar_horas_do_mes(&ponto)
+
+    // Quinta com 8h e sexta 18 sem registro: -8h.
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -8 * SEGUNDOS_POR_HORA)
+
+    iniciar_edicao(&ponto)
+    zerar_dia(&ponto)
+
+    testing.expect(t, !os.exists(caminho_do_dia(pasta, quinta)))
+    testing.expect_value(t, ponto.jornada_vista.estado, Estado.Nao_Iniciada)
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -16 * SEGUNDOS_POR_HORA)
+}
