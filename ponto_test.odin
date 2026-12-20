@@ -621,3 +621,140 @@ lembra_quando_completa_as_horas :: proc(t: ^testing.T) {
     jornada.saida = Hora{17, 0, 0}
     testing.expect_value(t, lembretes_de_agora(jornada, Hora{17, 0, 0}, oito_horas), bit_set[Lembrete]{})
 }
+
+salvar_dia_marcado :: proc(pasta: string, data: Data, abono: Abono) {
+    salvar_jornada(Jornada{abono = abono}, caminho_do_dia(pasta, data))
+}
+
+@(test)
+abono_muda_a_carga_do_dia :: proc(t: ^testing.T) {
+    segunda :: Data{2026, 12, 14}
+
+    testing.expect_value(t, carga_com_abono(segunda, .Nenhum), 8 * SEGUNDOS_POR_HORA)
+    testing.expect_value(t, carga_com_abono(segunda, .Ferias), 0)
+    testing.expect_value(t, carga_com_abono(segunda, .Atestado), 0)
+    testing.expect_value(t, carga_com_abono(segunda, .Folga_Compensada), 8 * SEGUNDOS_POR_HORA)
+}
+
+@(test)
+dias_marcados_nao_sao_falta :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_marcado(pasta, Data{2026, 12, 14}, .Ferias)
+    salvar_dia_marcado(pasta, Data{2026, 12, 15}, .Atestado)
+    salvar_dia_marcado(pasta, Data{2026, 12, 16}, .Folga_Compensada)
+    salvar_dia_encerrado(pasta, Data{2026, 12, 17}, Hora{17, 0, 0})  // 8h
+    salvar_dia_marcado(pasta, Data{2026, 12, 22}, .Folga_Compensada) // futuro
+
+    ponto := ponto_de_teste(pasta, HOJE_DE_TESTE)
+    ponto.primeiro_dia = Data{2026, 12, 14}
+    marcar_dias_com_registro(&ponto.calendario, pasta)
+    somar_horas_do_mes(&ponto)
+
+    // Férias e atestado: 0. Folga compensada: -8h. Quinta: 0. Sexta 18 sem
+    // registro: falta, -8h. A folga do dia 22 ainda não chegou.
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -16 * SEGUNDOS_POR_HORA)
+    testing.expect_value(t, ponto.calendario.extras_dias_anteriores, 0)
+
+    testing.expect_value(t, ponto.calendario.abonos[14], Abono.Ferias)
+    testing.expect_value(t, ponto.calendario.abonos[22], Abono.Folga_Compensada)
+    testing.expect_value(t, ponto.calendario.abonos[17], Abono.Nenhum)
+}
+
+@(test)
+marca_e_desmarca_um_dia :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    ponto := ponto_de_teste(pasta, Data{2026, 12, 16})
+    defer liberar_ponto_de_teste(&ponto)
+    ponto.primeiro_dia = Data{2026, 12, 14}
+
+    marcar_abono(&ponto, .Atestado)
+
+    jornada: Jornada
+    defer limpar_jornada(&jornada)
+    testing.expect(t, carregar_jornada(caminho_do_dia(pasta, Data{2026, 12, 16}), &jornada))
+    testing.expect_value(t, jornada.abono, Abono.Atestado)
+    // Faltas nos dias úteis 14, 15, 17 e 18; o 16 tem atestado.
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -4 * 8 * SEGUNDOS_POR_HORA)
+
+    // Sem marcação, o arquivo some e o dia volta a ser falta.
+    marcar_abono(&ponto, .Nenhum)
+    testing.expect(t, !os.exists(caminho_do_dia(pasta, Data{2026, 12, 16})))
+    testing.expect_value(t, ponto.calendario.saldo_dias_anteriores, -5 * 8 * SEGUNDOS_POR_HORA)
+}
+
+@(test)
+so_marca_a_partir_do_primeiro_dia :: proc(t: ^testing.T) {
+
+    ponto := ponto_de_teste("", HOJE_DE_TESTE)
+
+    // Sem nenhum dia salvo, vale a partir de hoje.
+    testing.expect(t, !pode_marcar(&ponto, Data{2026, 12, 18}))
+    testing.expect(t, pode_marcar(&ponto, HOJE_DE_TESTE))
+    testing.expect(t, pode_marcar(&ponto, Data{2027, 1, 4}))
+
+    ponto.primeiro_dia = Data{2026, 12, 10}
+    testing.expect(t, !pode_marcar(&ponto, Data{2026, 12, 9}))
+    testing.expect(t, pode_marcar(&ponto, Data{2026, 12, 10}))
+}
+
+@(test)
+relatorio_mostra_a_marcacao :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_marcado(pasta, Data{2026, 12, 14}, .Ferias)
+    salvar_dia_marcado(pasta, Data{2026, 12, 15}, .Folga_Compensada)
+
+    ponto := ponto_de_teste(pasta, Data{2026, 12, 16})
+
+    dias := dias_do_relatorio(&ponto)
+    defer liberar_dias_do_relatorio(&dias)
+
+    esperado :=
+        BOM_UTF8 + CABECALHO_CSV +
+        "14/12/2026;Segunda;;;;00:00:00;00:00:00;00:00:00;+00:00:00;Férias\n" +
+        "15/12/2026;Terça;;;;00:00:00;08:00:00;00:00:00;-08:00:00;Folga compensada\n" +
+        "Total;;;;;00:00:00;08:00:00;00:00:00;-08:00:00;\n"
+
+    testing.expect_value(t, gerar_csv(dias[:]), esperado)
+}
+
+@(test)
+arquivo_antigo_sem_abono_abre_sem_marcacao :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    caminho := caminho_do_dia(pasta, Data{2026, 12, 14})
+    antigo := `{"estado": "Encerrada", "entrada": {"hora": 8, "minuto": 0, "segundo": 0}, "saida": {"hora": 17, "minuto": 0, "segundo": 0}, "pausas": []}`
+    testing.expect_value(t, os.write_entire_file(caminho, transmute([]byte)antigo), nil)
+
+    jornada: Jornada
+    defer limpar_jornada(&jornada)
+    testing.expect(t, carregar_jornada(caminho, &jornada))
+    testing.expect_value(t, jornada.abono, Abono.Nenhum)
+    testing.expect_value(t, jornada.saida, Hora{17, 0, 0})
+}
+
+@(test)
+virada_carrega_o_dia_ja_marcado :: proc(t: ^testing.T) {
+
+    pasta := criar_pasta_de_teste(t)
+    defer apagar_pasta_de_teste(t, pasta)
+
+    salvar_dia_marcado(pasta, Data{2026, 12, 21}, .Ferias)
+
+    ponto := ponto_de_teste(pasta, Data{2026, 12, 20})
+    defer liberar_ponto_de_teste(&ponto)
+    ponto.hoje = Data{2026, 12, 20}
+
+    virar_o_dia(&ponto, Data{2026, 12, 21})
+    testing.expect_value(t, ponto.jornada_hoje.abono, Abono.Ferias)
+}

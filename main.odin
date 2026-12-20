@@ -48,6 +48,18 @@ TEXTOS_DOS_LEMBRETES :: [Lembrete]string{
     .Jornada_Completa = "Você completou as horas do dia.",
 }
 
+// Os itens do seletor seguem a ordem do enum Abono.
+OPCOES_DO_ABONO :: "Sem marcação;Férias;Atestado;Folga compensada"
+SELETOR_DE_ABONO :: rl.Rectangle{MARGEM + LARGURA_BOTAO + ESPACO_BOTAO, LINHA_DOS_BOTOES, LARGURA_BOTAO, ALTURA_BOTAO}
+COR_DIA_MARCADO :: rl.BLUE
+
+NOMES_DOS_ABONOS :: [Abono]string{
+    .Nenhum           = "",
+    .Ferias           = "Férias",
+    .Atestado         = "Atestado",
+    .Folga_Compensada = "Folga compensada",
+}
+
 EXTENSAO_ARQUIVO :: ".json"
 TAMANHO_NOME_ARQUIVO :: len("AAAA-MM-DD") + len(EXTENSAO_ARQUIVO)
 
@@ -142,6 +154,15 @@ Dia_Do_Ano :: struct {
     mes, dia: int
 }
 
+// Dia sem batidas que não é falta. Férias e atestado não esperam horas; a
+// folga compensada espera, e por isso gasta as horas do banco.
+Abono :: enum {
+    Nenhum,
+    Ferias,
+    Atestado,
+    Folga_Compensada,
+}
+
 Lembrete :: enum {
     Almoco_Longo,
     Jornada_Completa,
@@ -169,11 +190,13 @@ Jornada :: struct {
     estado: Estado,
     entrada, saida: Hora,
     pausas: [dynamic]Pausa,
+    abono: Abono,
 }
 
 Calendario :: struct {
     ano, mes: int,
     dias_com_registro: [32]bool,
+    abonos: [32]Abono,
 
     // Só os dias anteriores a hoje: as horas de hoje mudam a cada segundo e
     // são somadas na hora de desenhar.
@@ -438,12 +461,23 @@ carregar_jornada :: proc(caminho: string, jornada: ^Jornada) -> bool {
 marcar_dias_com_registro :: proc(calendario: ^Calendario, pasta: string) {
 
     calendario.dias_com_registro = {}
+    calendario.abonos = {}
 
     for dia in 1..=dias_no_mes(calendario.ano, calendario.mes) {
         caminho: string
         caminho = caminho_do_dia(pasta, Data{calendario.ano, calendario.mes, dia})
 
         calendario.dias_com_registro[dia] = os.exists(caminho)
+
+        if !calendario.dias_com_registro[dia] {
+            continue
+        }
+
+        jornada: Jornada
+        if carregar_jornada(caminho, &jornada) {
+            calendario.abonos[dia] = jornada.abono
+        }
+        limpar_jornada(&jornada)
     }
 }
 
@@ -474,6 +508,29 @@ carga_do_dia :: proc(d: Data) -> int {
 
     cargas := CARGA_POR_DIA_DA_SEMANA
     return cargas[dia_da_semana(d)]
+}
+
+carga_com_abono :: proc(d: Data, abono: Abono) -> int {
+
+    if abono == .Ferias || abono == .Atestado {
+        return 0
+    }
+
+    return carga_do_dia(d)
+}
+
+// Marcar um dia só faz sentido a partir do primeiro dia registrado: antes
+// dele nenhum dia conta como falta.
+pode_marcar :: proc(ponto: ^Ponto, d: Data) -> bool {
+
+    inicio: Data
+    inicio = ponto.primeiro_dia
+
+    if inicio == (Data{}) {
+        inicio = ponto.hoje
+    }
+
+    return data_como_numero(d) >= data_como_numero(inicio)
 }
 
 // Só conta falta em dia útil já passado e a partir do primeiro dia
@@ -564,16 +621,15 @@ somar_horas_do_mes :: proc(ponto: ^Ponto) {
         data: Data
         data = Data{calendario.ano, calendario.mes, dia}
 
-        if data == ponto.hoje {
-            continue
+        // Dias futuros já marcados (férias, folga) só contam quando chegarem,
+        // como no relatório.
+        if data_como_numero(data) >= data_como_numero(ponto.hoje) {
+            break
         }
-
-        carga: int
-        carga = carga_do_dia(data)
 
         if !calendario.dias_com_registro[dia] {
             if eh_falta(ponto, data) {
-                calendario.saldo_dias_anteriores -= carga
+                calendario.saldo_dias_anteriores -= carga_do_dia(data)
             }
             continue
         }
@@ -582,6 +638,9 @@ somar_horas_do_mes :: proc(ponto: ^Ponto) {
         if !carregar_jornada(caminho_do_dia(ponto.pasta, data), &jornada) {
             continue
         }
+
+        carga: int
+        carga = carga_com_abono(data, jornada.abono)
 
         trabalhados: int
         trabalhados = segundos_trabalhados(jornada, ultima_marcacao(jornada))
@@ -620,6 +679,8 @@ dias_do_relatorio :: proc(ponto: ^Ponto) -> [dynamic]Dia_Do_Relatorio {
         if !carregar_jornada(caminho_do_dia(ponto.pasta, item.data), &item.jornada) {
             continue
         }
+
+        item.carga = carga_com_abono(item.data, item.jornada.abono)
 
         if item.eh_hoje {
             agora: Hora
@@ -673,6 +734,11 @@ pausas_texto :: proc(pausas: []Pausa) -> string {
 }
 
 observacao_do_dia :: proc(item: Dia_Do_Relatorio) -> string {
+
+    if item.jornada.abono != .Nenhum {
+        nomes := NOMES_DOS_ABONOS
+        return nomes[item.jornada.abono]
+    }
 
     switch item.jornada.estado {
     case .Nao_Iniciada:
@@ -828,6 +894,14 @@ virar_o_dia :: proc(ponto: ^Ponto, novo_dia: Data) {
     ponto.hoje = novo_dia
     limpar_jornada(&ponto.jornada_hoje)
 
+    // O dia novo só tem arquivo se foi marcado antes (férias, folga).
+    caminho: string
+    caminho = caminho_do_dia(ponto.pasta, novo_dia)
+
+    if os.exists(caminho) {
+        carregar_jornada(caminho, &ponto.jornada_hoje)
+    }
+
     if ponto.dia_visto == ontem {
         ponto.dia_visto = novo_dia
     }
@@ -851,7 +925,15 @@ abrir_dia :: proc(ponto: ^Ponto, dia: int) {
 
     limpar_jornada(&ponto.jornada_vista)
 
-    if !carregar_jornada(caminho_do_dia(ponto.pasta, ponto.dia_visto), &ponto.jornada_vista) {
+    caminho: string
+    caminho = caminho_do_dia(ponto.pasta, ponto.dia_visto)
+
+    // Dia sem arquivo abre vazio, para poder ser marcado.
+    if !os.exists(caminho) {
+        return
+    }
+
+    if !carregar_jornada(caminho, &ponto.jornada_vista) {
         ponto.dia_visto = ponto.hoje
     }
 }
@@ -1101,7 +1183,7 @@ mostrar_notificacao :: proc(texto: string) {
 atualizar_lembretes :: proc(ponto: ^Ponto) {
 
     ativos: bit_set[Lembrete]
-    ativos = lembretes_de_agora(ponto.jornada_hoje, get_hora_atual(), carga_do_dia(ponto.hoje))
+    ativos = lembretes_de_agora(ponto.jornada_hoje, get_hora_atual(), carga_com_abono(ponto.hoje, ponto.jornada_hoje.abono))
 
     textos := TEXTOS_DOS_LEMBRETES
 
@@ -1127,6 +1209,12 @@ desenhar_jornada :: proc(jornada: Jornada, visao: Visao_Jornada) {
     y = MARGEM
 
     escrever_linha(visao.titulo, &y)
+
+    if jornada.estado == .Nao_Iniciada && jornada.abono != .Nenhum {
+        nomes_dos_abonos := NOMES_DOS_ABONOS
+        escrever_linha(fmt.ctprintf("%s", nomes_dos_abonos[jornada.abono]), &y, COR_DIA_MARCADO)
+        return
+    }
 
     if jornada.estado == .Nao_Iniciada && visao.carga == 0 {
         escrever_linha("Folga", &y)
@@ -1303,6 +1391,49 @@ registrar_saida :: proc(ponto: ^Ponto) {
     ponto.edicao.indice = primeira_marca_nova
 }
 
+// Sem marcação, o dia volta a não ter arquivo, como se nunca tivesse sido
+// tocado; assim volta a contar como falta.
+marcar_abono :: proc(ponto: ^Ponto, abono: Abono) {
+
+    jornada: ^Jornada
+    jornada = jornada_em_tela(ponto)
+    jornada.abono = abono
+
+    caminho: string
+    caminho = caminho_do_dia(ponto.pasta, ponto.dia_visto)
+
+    if abono != .Nenhum {
+        salvar_jornada(jornada^, caminho)
+    } else if os.exists(caminho) {
+        erro := os.remove(caminho)
+        if erro != nil {
+            fmt.eprintln("Erro ao apagar", caminho, "-", erro)
+        }
+    }
+
+    if ponto.primeiro_dia == (Data{}) {
+        ponto.primeiro_dia = ponto.hoje
+    }
+
+    marcar_dias_com_registro(&ponto.calendario, ponto.pasta)
+    somar_horas_do_mes(ponto)
+}
+
+desenhar_seletor_de_abono :: proc(ponto: ^Ponto) {
+
+    jornada: ^Jornada
+    jornada = jornada_em_tela(ponto)
+
+    escolhido: i32
+    escolhido = i32(jornada.abono)
+
+    rl.GuiComboBox(SELETOR_DE_ABONO, OPCOES_DO_ABONO, &escolhido)
+
+    if Abono(escolhido) != jornada.abono {
+        marcar_abono(ponto, Abono(escolhido))
+    }
+}
+
 desenhar_botoes_dia_passado :: proc(ponto: ^Ponto) {
 
     if rl.GuiButton(PRIMEIRO_BOTAO, "Voltar para hoje") {
@@ -1333,7 +1464,7 @@ montar_visao :: proc(ponto: ^Ponto) -> Visao_Jornada {
 
     visao: Visao_Jornada
     visao = Visao_Jornada{
-        carga = carga_do_dia(ponto.dia_visto),
+        carga = carga_com_abono(ponto.dia_visto, jornada.abono),
         marca_destacada = SEM_DESTAQUE,
         cor_destaque = rl.BLUE,
     }
@@ -1374,6 +1505,10 @@ desenhar_dia :: proc(ponto: ^Ponto) {
         return
     }
 
+    if jornada.estado == .Nao_Iniciada && pode_marcar(ponto, ponto.dia_visto) {
+        desenhar_seletor_de_abono(ponto)
+    }
+
     if ponto.dia_visto != ponto.hoje {
         desenhar_botoes_dia_passado(ponto)
         return
@@ -1389,7 +1524,8 @@ desenhar_dia :: proc(ponto: ^Ponto) {
     }
 }
 
-// Só os dias que têm arquivo salvo viram botão; os outros são apenas texto.
+// Os dias com arquivo salvo viram botão. Os outros são texto, mas também
+// abrem ao clicar, para poder marcar férias e atestados.
 desenhar_calendario :: proc(ponto: ^Ponto) -> (dia_clicado: int) {
 
     calendario: ^Calendario
@@ -1452,6 +1588,14 @@ desenhar_calendario :: proc(ponto: ^Ponto) -> (dia_clicado: int) {
                           TAMANHO_FONTE_CALENDARIO,
                           ESPACAMENTO_FONTE,
                           cor)
+
+            if rl.IsMouseButtonPressed(.LEFT) && rl.CheckCollisionPointRec(rl.GetMousePosition(), celula) {
+                dia_clicado = dia
+            }
+        }
+
+        if calendario.abonos[dia] != .Nenhum {
+            rl.DrawRectangleLinesEx(celula, 2, COR_DIA_MARCADO)
         }
 
         if (Data{calendario.ano, calendario.mes, dia}) == ponto.hoje {
@@ -1492,7 +1636,7 @@ desenhar_resumo_do_mes :: proc(ponto: ^Ponto) {
         trabalhadas_hoje = segundos_trabalhados(ponto.jornada_hoje, agora)
 
         carga_de_hoje: int
-        carga_de_hoje = carga_do_dia(ponto.hoje)
+        carga_de_hoje = carga_com_abono(ponto.hoje, ponto.jornada_hoje.abono)
 
         trabalhadas += trabalhadas_hoje
         extras += horas_extras(trabalhadas_hoje, carga_de_hoje)
